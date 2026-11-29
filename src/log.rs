@@ -459,6 +459,45 @@ pub fn collect_replay_chain(
     select_chain(log_bytes, found)
 }
 
+/// A salvage view must not expose a prefix that ends before the newest
+/// validated entry, or assume that a corrupt current-log entry is empty.
+pub(crate) fn collect_salvage_chain(bytes: &[u8], guid: &[u8; 16]) -> Result<Vec<LogEntry>> {
+    let (found, _, exhausted) = discover(bytes, guid);
+    if exhausted {
+        return Err(Error::LogUnassembled(
+            "the log discovery budget was exhausted",
+        ));
+    }
+    let newest = found.iter().map(|entry| entry.header.sequence_number).max();
+    if found
+        .iter()
+        .filter(|entry| Some(entry.header.sequence_number) == newest)
+        .count()
+        > 1
+    {
+        return Err(Error::LogUnassembled(
+            "more than one log entry claims the newest sequence",
+        ));
+    }
+    for sector in bytes.chunks_exact(LOG_SECTOR_SIZE) {
+        if &sector[..4] == LOG_ENTRY_SIGNATURE
+            && &sector[32..48] == guid
+            && newest.is_none_or(|sequence| read_u64_le(sector, 16) > sequence)
+        {
+            return Err(Error::LogUnassembled(
+                "a current log entry could not be validated",
+            ));
+        }
+    }
+    let chain = select_chain(bytes, found)?;
+    if chain.last().map(|entry| entry.header.sequence_number) != newest {
+        return Err(Error::LogUnassembled(
+            "the log chain does not reach its newest entry",
+        ));
+    }
+    Ok(chain)
+}
+
 /// Passes 2 onward: the active chain among what discovery found.
 ///
 /// `Ok(empty)` means discovery found nothing, which is a log with nothing to
@@ -563,7 +602,7 @@ const MAX_BLOCK_SIZE: u64 = 256 * 1024 * 1024;
 /// The greater of what the file is now and what the chain says it
 /// became, with the latter bounded by one block per descriptor. See the
 /// note in [`apply_chain`].
-fn allowed_extent(current: u64, chain: &[LogEntry]) -> u64 {
+pub(crate) fn allowed_extent(current: u64, chain: &[LogEntry]) -> u64 {
     let descriptors: u64 = chain
         .iter()
         .map(|entry| entry.descriptors.len() as u64)

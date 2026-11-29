@@ -18,6 +18,7 @@ pub mod log;
 pub mod metadata;
 pub mod reader;
 pub mod region_table;
+pub mod salvage;
 
 pub use error::{Error, Result};
 pub use reader::VhdxReader;

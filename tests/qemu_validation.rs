@@ -503,6 +503,47 @@ fn our_reader_matches_qemu_populated_pattern() {
     assert_eq!(buf, data, "byte mismatch reading qemu-produced image");
 }
 
+#[test]
+fn salvage_reads_a_qemu_image_through_its_surviving_copies() {
+    use fs_core::BlockRead;
+    use img_vhdx::header::HEADER1_OFFSET;
+    use img_vhdx::region_table::{REGION_TABLE1_OFFSET, REGION_TABLE2_OFFSET, REGION_TABLE_SIZE};
+    use img_vhdx::salvage::VhdxSalvage;
+
+    let raw = raw_path("salvage-src");
+    let vhdx = tmp_path("salvage-dst");
+    let expected = pattern(9 * 1024 * 1024);
+    std::fs::write(&raw, &expected).unwrap();
+    qemu_convert_raw_to_vhdx(&raw, &vhdx);
+
+    let mut bytes = std::fs::read(&vhdx).unwrap();
+    let first = REGION_TABLE1_OFFSET as usize;
+    // Use QEMU's serialized map as the redundant copy even on QEMU
+    // versions that only populate the first slot.
+    bytes.copy_within(
+        first..first + REGION_TABLE_SIZE,
+        REGION_TABLE2_OFFSET as usize,
+    );
+    bytes[first + 4] ^= 1;
+    bytes[HEADER1_OFFSET as usize + 4] ^= 1;
+    std::fs::write(&vhdx, &bytes).unwrap();
+
+    let source = fs_core::FileDevice::open(&vhdx).unwrap();
+    let disk = VhdxSalvage.virtual_disk(&source).unwrap();
+    assert!(disk.unknown().is_empty());
+    assert_eq!(disk.size_bytes(), expected.len() as u64);
+    let mut actual = vec![0; expected.len()];
+    disk.read_at(0, &mut actual).unwrap();
+    assert!(
+        actual == expected,
+        "salvaged bytes differ from the original raw disk"
+    );
+    assert!(
+        std::fs::read(&vhdx).unwrap() == bytes,
+        "salvage changed the source"
+    );
+}
+
 /// Direction 1 (cross-read, multi-block): a pattern larger than qemu's
 /// default 8 MiB block forces reads across block boundaries, exercising
 /// `data_bat_index` against a real multi-block layout.
