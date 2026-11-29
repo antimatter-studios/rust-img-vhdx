@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use fs_core::layers::{
     Candidate, CandidateKind, CandidateState, Capabilities, Damage, DamageKind, DamageReport,
     Extent, ExtentWalk, Feature, Integrity, Parent, ParentClaim, SalvageAdapter, SalvageError,
-    ScanReport, Severity, Sink, Tree, TreeNode, WalkEnd, WalkExtent,
+    ScanReport, Severity, Sink, Tree, TreeNode, WalkEnd,
 };
 use fs_core::BlockRead;
 use serde::{Deserialize, Serialize};

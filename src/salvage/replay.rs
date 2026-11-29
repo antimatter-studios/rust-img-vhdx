@@ -137,7 +137,7 @@ impl<'a> Replay<'a> {
         self.spans[first..]
             .iter()
             .take_while(move |(area, _)| area.offset < end)
-            .map(|(area, index)| {
+            .map(move |(area, index)| {
                 let from = area.offset.max(start);
                 let to = (area.offset + area.length).min(end);
                 (Extent::new(from, to - from), &self.writes[*index])
