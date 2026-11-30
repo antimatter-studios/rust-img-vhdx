@@ -45,6 +45,12 @@ use std::process::Command;
 mod temp_path;
 use temp_path::TempPath;
 
+// The image is changed and inspected where it is, a structure at a time,
+// by the same single file of helpers the other suites use.
+#[path = "common/on_disk.rs"]
+mod on_disk;
+use on_disk::{read_region, same_bytes, write_generated, write_region};
+
 use img_vhdx::VhdxReader;
 
 const QEMU_IMG: &str = "qemu-img";
@@ -141,8 +147,21 @@ fn qemu_info_json(path: &Path) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).expect("qemu-img info JSON must parse")
 }
 
-fn pattern(len: usize) -> Vec<u8> {
-    (0..len).map(|i| (i % 251) as u8).collect()
+/// The pattern's byte at offset `i`.
+fn pattern_byte(i: u64) -> u8 {
+    (i % 251) as u8
+}
+
+/// The `len` bytes of the pattern from `offset`: a window to compare a read
+/// against, never the whole disk.
+fn pattern_at(offset: u64, len: usize) -> Vec<u8> {
+    (offset..offset + len as u64).map(pattern_byte).collect()
+}
+
+/// A raw disk of `len` bytes of the pattern, written to `path` a mebibyte at
+/// a time.
+fn write_pattern(path: &Path, len: u64) {
+    write_generated(path, len, pattern_byte);
 }
 
 const HEADER_SLOTS: [u64; 2] = [64 * 1024, 128 * 1024];
@@ -157,16 +176,14 @@ const LOG_OFFSET_OFFSET: usize = 72;
 /// unknown value is exactly the shape a future revision of the format
 /// would have.
 fn patch_both_headers_u16(path: &Path, field_offset: usize, value: u16) {
-    let mut bytes = std::fs::read(path).unwrap();
     for slot in HEADER_SLOTS {
-        let at = slot as usize;
-        assert_eq!(&bytes[at..at + 4], b"head", "slot {slot} is not a header");
-        bytes[at + field_offset..at + field_offset + 2].copy_from_slice(&value.to_le_bytes());
-        let crc = img_vhdx::header::compute_crc(&bytes[at..at + HEADER_SIZE])
-            .expect("a full-size header slot");
-        bytes[at + 4..at + 8].copy_from_slice(&crc.to_le_bytes());
+        let mut header = read_region(path, slot, HEADER_SIZE);
+        assert_eq!(&header[..4], b"head", "slot {slot} is not a header");
+        header[field_offset..field_offset + 2].copy_from_slice(&value.to_le_bytes());
+        let crc = img_vhdx::header::compute_crc(&header).expect("a full-size header slot");
+        header[4..8].copy_from_slice(&crc.to_le_bytes());
+        write_region(path, slot, &header);
     }
-    std::fs::write(path, &bytes).unwrap();
 }
 
 /// Sanity: qemu-img is reachable. If this fails every other test here
@@ -237,31 +254,26 @@ fn a_log_version_we_do_not_know_is_refused_like_qemu_refuses_it() {
 /// well-formed table that names a region the reader does not know, not
 /// about a damaged one.
 fn add_region_entry(path: &Path, guid: [u8; 16], required: bool) {
-    const TABLE_OFFSETS: [usize; 2] = [192 * 1024, 256 * 1024];
+    const TABLE_OFFSETS: [u64; 2] = [192 * 1024, 256 * 1024];
     const TABLE_SIZE: usize = 64 * 1024;
-    let mut bytes = std::fs::read(path).unwrap();
     for at in TABLE_OFFSETS {
-        assert_eq!(
-            &bytes[at..at + 4],
-            b"regi",
-            "table at {at} is not a region table"
-        );
-        let count = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
-        let off = at + 16 + count * 32;
-        bytes[off..off + 16].copy_from_slice(&guid);
+        let mut table = read_region(path, at, TABLE_SIZE);
+        assert_eq!(&table[..4], b"regi", "table at {at} is not a region table");
+        let count = u32::from_le_bytes(table[8..12].try_into().unwrap()) as usize;
+        let off = 16 + count * 32;
+        table[off..off + 16].copy_from_slice(&guid);
         // A zero-length region at the very end of the file: never read,
         // and never meant to be — the question is whether its flag is
         // honoured, not what is in it.
-        bytes[off + 16..off + 24].copy_from_slice(&0u64.to_le_bytes());
-        bytes[off + 24..off + 28].copy_from_slice(&0u32.to_le_bytes());
-        bytes[off + 28..off + 32].copy_from_slice(&(if required { 1u32 } else { 0 }).to_le_bytes());
-        bytes[at + 8..at + 12].copy_from_slice(&((count + 1) as u32).to_le_bytes());
-        bytes[at + 4..at + 8].fill(0);
-        let crc = img_vhdx::region_table::compute_crc(&bytes[at..at + TABLE_SIZE])
-            .expect("a full-size region table");
-        bytes[at + 4..at + 8].copy_from_slice(&crc.to_le_bytes());
+        table[off + 16..off + 24].copy_from_slice(&0u64.to_le_bytes());
+        table[off + 24..off + 28].copy_from_slice(&0u32.to_le_bytes());
+        table[off + 28..off + 32].copy_from_slice(&(if required { 1u32 } else { 0 }).to_le_bytes());
+        table[8..12].copy_from_slice(&((count + 1) as u32).to_le_bytes());
+        table[4..8].fill(0);
+        let crc = img_vhdx::region_table::compute_crc(&table).expect("a full-size region table");
+        table[4..8].copy_from_slice(&crc.to_le_bytes());
+        write_region(path, at, &table);
     }
-    std::fs::write(path, &bytes).unwrap();
 }
 
 /// A region's `Required` flag is a hard gate. A region whose GUID the
@@ -312,8 +324,7 @@ fn an_unknown_required_region_is_refused_like_qemu_refuses_it() {
 fn an_unknown_optional_region_is_ignored() {
     let raw = raw_path("optional-region");
     let p = tmp_path("optional-region");
-    let data = pattern(1024 * 1024);
-    std::fs::write(&raw, &data).unwrap();
+    write_pattern(&raw, 1024 * 1024);
     qemu_convert_raw_to_vhdx(&raw, &p);
 
     add_region_entry(&p, [0xDEu8; 16], false);
@@ -321,33 +332,39 @@ fn an_unknown_optional_region_is_ignored() {
     let r = VhdxReader::open(&p).expect("an unknown optional region must be ignored");
     let mut buf = vec![0u8; 4096];
     r.read_at(0, &mut buf).unwrap();
-    assert_eq!(buf, data[..4096]);
+    assert_eq!(buf, pattern_at(0, 4096));
 }
+
+/// The first region table, where every image this suite patches has it.
+const REGION_TABLE_OFFSET: u64 = 192 * 1024;
+/// A region table, and the metadata table, are each 64 KiB.
+const TABLE_SIZE: usize = 64 * 1024;
 
 /// The metadata region's file offset, read out of the first region
 /// table rather than assumed.
-fn metadata_region_offset(bytes: &[u8]) -> usize {
-    let at = 192 * 1024;
-    assert_eq!(&bytes[at..at + 4], b"regi", "no region table at {at}");
-    let count = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
+fn metadata_region_offset(path: &Path) -> u64 {
+    let at = REGION_TABLE_OFFSET;
+    let table = read_region(path, at, TABLE_SIZE);
+    assert_eq!(&table[..4], b"regi", "no region table at {at}");
+    let count = u32::from_le_bytes(table[8..12].try_into().unwrap()) as usize;
     (0..count)
-        .map(|i| at + 16 + i * 32)
-        .find(|off| bytes[*off..*off + 16] == img_vhdx::region_table::guids::METADATA)
-        .map(|off| u64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap()) as usize)
+        .map(|i| 16 + i * 32)
+        .find(|off| table[*off..*off + 16] == img_vhdx::region_table::guids::METADATA)
+        .map(|off| u64::from_le_bytes(table[off + 16..off + 24].try_into().unwrap()))
         .expect("the region table names a metadata region")
 }
 
 /// The metadata table's entries as `(item_id, flags)`.
 fn metadata_items(path: &Path) -> Vec<([u8; 16], u32)> {
-    let bytes = std::fs::read(path).unwrap();
-    let at = metadata_region_offset(&bytes);
-    assert_eq!(&bytes[at..at + 8], b"metadata", "no metadata table at {at}");
-    let count = u16::from_le_bytes([bytes[at + 10], bytes[at + 11]]) as usize;
+    let at = metadata_region_offset(path);
+    let table = read_region(path, at, TABLE_SIZE);
+    assert_eq!(&table[..8], b"metadata", "no metadata table at {at}");
+    let count = u16::from_le_bytes([table[10], table[11]]) as usize;
     (0..count)
         .map(|i| {
-            let off = at + 32 + i * 32;
-            let id: [u8; 16] = bytes[off..off + 16].try_into().unwrap();
-            let flags = u32::from_le_bytes(bytes[off + 24..off + 28].try_into().unwrap());
+            let off = 32 + i * 32;
+            let id: [u8; 16] = table[off..off + 16].try_into().unwrap();
+            let flags = u32::from_le_bytes(table[off + 24..off + 28].try_into().unwrap());
             (id, flags)
         })
         .collect()
@@ -357,17 +374,17 @@ fn metadata_items(path: &Path) -> Vec<([u8; 16], u32)> {
 /// item data so the table stays in bounds. The metadata table carries no
 /// checksum, so nothing else needs repair.
 fn add_metadata_item(path: &Path, item_id: [u8; 16], flags: u32) {
-    let mut bytes = std::fs::read(path).unwrap();
-    let at = metadata_region_offset(&bytes);
-    let count = u16::from_le_bytes([bytes[at + 10], bytes[at + 11]]) as usize;
-    let last = at + 32 + (count - 1) * 32;
-    let off = at + 32 + count * 32;
-    let data_location: [u8; 8] = bytes[last + 16..last + 24].try_into().unwrap();
-    bytes[off..off + 16].copy_from_slice(&item_id);
-    bytes[off + 16..off + 24].copy_from_slice(&data_location);
-    bytes[off + 24..off + 28].copy_from_slice(&flags.to_le_bytes());
-    bytes[at + 10..at + 12].copy_from_slice(&((count + 1) as u16).to_le_bytes());
-    std::fs::write(path, &bytes).unwrap();
+    let at = metadata_region_offset(path);
+    let mut table = read_region(path, at, TABLE_SIZE);
+    let count = u16::from_le_bytes([table[10], table[11]]) as usize;
+    let last = 32 + (count - 1) * 32;
+    let off = 32 + count * 32;
+    let data_location: [u8; 8] = table[last + 16..last + 24].try_into().unwrap();
+    table[off..off + 16].copy_from_slice(&item_id);
+    table[off + 16..off + 24].copy_from_slice(&data_location);
+    table[off + 24..off + 28].copy_from_slice(&flags.to_le_bytes());
+    table[10..12].copy_from_slice(&((count + 1) as u16).to_le_bytes());
+    write_region(path, at, &table);
 }
 
 /// Metadata entry flag bit 2.
@@ -444,8 +461,7 @@ fn an_unknown_required_metadata_item_is_refused_like_qemu_refuses_it() {
 fn an_unknown_optional_metadata_item_is_ignored_like_qemu_ignores_it() {
     let raw = raw_path("optional-metadata-item");
     let p = tmp_path("optional-metadata-item");
-    let data = pattern(1024 * 1024);
-    std::fs::write(&raw, &data).unwrap();
+    write_pattern(&raw, 1024 * 1024);
     qemu_convert_raw_to_vhdx(&raw, &p);
 
     add_metadata_item(&p, [0xFF; 16], 0x2);
@@ -459,7 +475,7 @@ fn an_unknown_optional_metadata_item_is_ignored_like_qemu_ignores_it() {
     let r = VhdxReader::open(&p).expect("an unknown optional item must be ignored");
     let mut buf = vec![0u8; 4096];
     r.read_at(0, &mut buf).unwrap();
-    assert_eq!(buf, data[..4096]);
+    assert_eq!(buf, pattern_at(0, 4096));
 }
 
 /// Direction 1 (cross-read, trivial): a blank qemu VHDX reads as all
@@ -493,14 +509,18 @@ fn our_reader_matches_qemu_populated_pattern() {
     let raw = raw_path("pat-src");
     let vhdx = tmp_path("pat-dst");
 
-    let data = pattern(256 * 1024);
-    std::fs::write(&raw, &data).unwrap();
+    const LEN: usize = 256 * 1024;
+    write_pattern(&raw, LEN as u64);
     qemu_convert_raw_to_vhdx(&raw, &vhdx);
 
     let r = VhdxReader::open(&vhdx).unwrap();
-    let mut buf = vec![0u8; data.len()];
+    let mut buf = vec![0u8; LEN];
     r.read_at(0, &mut buf).unwrap();
-    assert_eq!(buf, data, "byte mismatch reading qemu-produced image");
+    assert_eq!(
+        buf,
+        pattern_at(0, LEN),
+        "byte mismatch reading qemu-produced image"
+    );
 }
 
 #[test]
@@ -510,38 +530,41 @@ fn salvage_reads_a_qemu_image_through_its_surviving_copies() {
     use img_vhdx::region_table::{REGION_TABLE1_OFFSET, REGION_TABLE2_OFFSET, REGION_TABLE_SIZE};
     use img_vhdx::salvage::VhdxSalvage;
 
+    const DISK: u64 = 9 * 1024 * 1024;
     let raw = raw_path("salvage-src");
     let vhdx = tmp_path("salvage-dst");
-    let expected = pattern(9 * 1024 * 1024);
-    std::fs::write(&raw, &expected).unwrap();
+    write_pattern(&raw, DISK);
     qemu_convert_raw_to_vhdx(&raw, &vhdx);
 
-    let mut bytes = std::fs::read(&vhdx).unwrap();
-    let first = REGION_TABLE1_OFFSET as usize;
     // Use QEMU's serialized map as the redundant copy even on QEMU
     // versions that only populate the first slot.
-    bytes.copy_within(
-        first..first + REGION_TABLE_SIZE,
-        REGION_TABLE2_OFFSET as usize,
-    );
-    bytes[first + 4] ^= 1;
-    bytes[HEADER1_OFFSET as usize + 4] ^= 1;
-    std::fs::write(&vhdx, &bytes).unwrap();
+    let mut table = read_region(&vhdx, REGION_TABLE1_OFFSET, REGION_TABLE_SIZE);
+    write_region(&vhdx, REGION_TABLE2_OFFSET, &table);
+    table[4] ^= 1;
+    write_region(&vhdx, REGION_TABLE1_OFFSET + 4, &table[4..5]);
+    let mut crc = read_region(&vhdx, HEADER1_OFFSET + 4, 1);
+    crc[0] ^= 1;
+    write_region(&vhdx, HEADER1_OFFSET + 4, &crc);
+    // The damaged image as salvage is given it, on disk, to compare against.
+    let before = tmp_path("salvage-before");
+    std::fs::copy(&vhdx, &before).unwrap();
 
     let source = fs_core::FileDevice::open(&vhdx).unwrap();
     let disk = VhdxSalvage.virtual_disk(&source).unwrap();
     assert!(disk.unknown().is_empty());
-    assert_eq!(disk.size_bytes(), expected.len() as u64);
-    let mut actual = vec![0; expected.len()];
-    disk.read_at(0, &mut actual).unwrap();
-    assert!(
-        actual == expected,
-        "salvaged bytes differ from the original raw disk"
-    );
-    assert!(
-        std::fs::read(&vhdx).unwrap() == bytes,
-        "salvage changed the source"
-    );
+    assert_eq!(disk.size_bytes(), DISK);
+    // The whole disk, compared a mebibyte at a time.
+    let mut actual = vec![0; on_disk::CHUNK];
+    let mut same = true;
+    let mut at = 0u64;
+    while at < DISK {
+        let n = on_disk::CHUNK.min((DISK - at) as usize);
+        disk.read_at(at, &mut actual[..n]).unwrap();
+        same &= actual[..n] == pattern_at(at, n)[..];
+        at += n as u64;
+    }
+    assert!(same, "salvaged bytes differ from the original raw disk");
+    assert!(same_bytes(&vhdx, &before), "salvage changed the source");
 }
 
 /// Direction 1 (cross-read, multi-block): a pattern larger than qemu's
@@ -553,22 +576,21 @@ fn our_reader_matches_qemu_pattern_across_multiple_blocks() {
     let vhdx = tmp_path("multi-dst");
 
     // 20 MiB > 2 default blocks (8 MiB each).
-    let data = pattern(20 * 1024 * 1024);
-    std::fs::write(&raw, &data).unwrap();
+    write_pattern(&raw, 20 * 1024 * 1024);
     qemu_convert_raw_to_vhdx(&raw, &vhdx);
 
     let r = VhdxReader::open(&vhdx).unwrap();
     // Read a window straddling the first block boundary (8 MiB).
     let start = 8 * 1024 * 1024 - 4096;
     let mut buf = vec![0u8; 8192];
-    r.read_at(start as u64, &mut buf).unwrap();
-    assert_eq!(buf, data[start..start + 8192]);
+    r.read_at(start, &mut buf).unwrap();
+    assert_eq!(buf, pattern_at(start, 8192));
 
     // And a window straddling the second boundary (16 MiB).
     let start2 = 16 * 1024 * 1024 - 1000;
     let mut buf2 = vec![0u8; 4000];
-    r.read_at(start2 as u64, &mut buf2).unwrap();
-    assert_eq!(buf2, data[start2..start2 + 4000]);
+    r.read_at(start2, &mut buf2).unwrap();
+    assert_eq!(buf2, pattern_at(start2, 4000));
 }
 
 /// Direction 3 (metadata): qemu-img info reports the same virtual size
@@ -624,7 +646,7 @@ fn qemu_extracts_bytes_we_wrote() {
     qemu_replay_then_check_clean(&vhdx);
     qemu_convert_vhdx_to_raw(&vhdx, &raw);
 
-    let out = std::fs::read(&raw).unwrap();
+    let out = read_region(&raw, 0, 4096 + payload.len());
     assert_eq!(&out[4096..4096 + payload.len()], payload);
     assert!(
         out[..4096].iter().all(|&b| b == 0),
@@ -637,35 +659,27 @@ fn qemu_extracts_bytes_we_wrote() {
 /// [`patch_both_headers_u16`] does: the check under test is about a
 /// well-formed header carrying a value it should not, not a damaged one.
 fn patch_both_headers_log_offset(path: &Path, value: u64) {
-    let mut bytes = std::fs::read(path).unwrap();
     for slot in HEADER_SLOTS {
-        let at = slot as usize;
-        assert_eq!(&bytes[at..at + 4], b"head", "slot {slot} is not a header");
-        bytes[at + LOG_OFFSET_OFFSET..at + LOG_OFFSET_OFFSET + 8]
-            .copy_from_slice(&value.to_le_bytes());
-        let crc = img_vhdx::header::compute_crc(&bytes[at..at + HEADER_SIZE])
-            .expect("a full-size header slot");
-        bytes[at + 4..at + 8].copy_from_slice(&crc.to_le_bytes());
+        let mut header = read_region(path, slot, HEADER_SIZE);
+        assert_eq!(&header[..4], b"head", "slot {slot} is not a header");
+        header[LOG_OFFSET_OFFSET..LOG_OFFSET_OFFSET + 8].copy_from_slice(&value.to_le_bytes());
+        let crc = img_vhdx::header::compute_crc(&header).expect("a full-size header slot");
+        header[4..8].copy_from_slice(&crc.to_le_bytes());
+        write_region(path, slot, &header);
     }
-    std::fs::write(path, &bytes).unwrap();
 }
 
 /// The file offset and length of the BAT region, read out of a real
 /// image's own region table.
 fn bat_region_of(path: &Path) -> (u64, u32) {
-    const TABLE_OFFSET: usize = 192 * 1024;
     const BAT_GUID: [u8; 16] = [
         0x66, 0x77, 0xC2, 0x2D, 0x23, 0xF6, 0x00, 0x42, 0x9D, 0x64, 0x11, 0x5E, 0x9B, 0xFD, 0x4A,
         0x08,
     ];
-    let bytes = std::fs::read(path).unwrap();
-    let count = u32::from_le_bytes(
-        bytes[TABLE_OFFSET + 8..TABLE_OFFSET + 12]
-            .try_into()
-            .unwrap(),
-    ) as usize;
+    let bytes = read_region(path, REGION_TABLE_OFFSET, TABLE_SIZE);
+    let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     for i in 0..count {
-        let off = TABLE_OFFSET + 16 + i * 32;
+        let off = 16 + i * 32;
         if bytes[off..off + 16] == BAT_GUID {
             return (
                 u64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap()),

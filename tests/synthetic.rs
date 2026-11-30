@@ -220,9 +220,8 @@ fn ro_open_against_writable_file_replays_dirty_log() {
     //    48..64) must be zero. Then the replayed sector is read back through
     //    a read-only device, rather than the image only being reopened.
     drop(r);
-    let raw = std::fs::read(&path).unwrap();
-    let slot = |at: usize| {
-        let h = &raw[at..at + 4096];
+    let slot = |at: u64| {
+        let h = read_region(&path, at, 4096);
         assert_eq!(&h[..4], b"head", "header slot at {at:#x}");
         (
             u64::from_le_bytes(h[8..16].try_into().unwrap()),
@@ -394,8 +393,7 @@ fn a_write_lands_at_its_in_block_offset_in_the_host_file() {
     r.write_at(IN_BLOCK, &payload).unwrap();
     drop(r);
 
-    let raw = std::fs::read(&path).unwrap();
-    let at = |off: u64| &raw[off as usize..off as usize + payload.len()];
+    let at = |off: u64| read_region(&path, off, payload.len());
 
     assert_eq!(
         at(BIG_DATA_BLOCK0_OFFSET + IN_BLOCK),
@@ -706,8 +704,7 @@ fn a_pending_log_on_a_read_only_device_is_still_refused() {
 
 /// One header slot's 4 KiB, straight off the file.
 fn header_slot(path: &std::path::Path, offset: u64) -> Vec<u8> {
-    let bytes = std::fs::read(path).unwrap();
-    bytes[offset as usize..offset as usize + HEADER_SIZE].to_vec()
+    read_region(path, offset, HEADER_SIZE)
 }
 
 /// `sequence_number` lives at +8, `log_guid` at +48.
@@ -1132,10 +1129,8 @@ fn a_journalled_write_cut_anywhere_reopens_as_before_or_after() {
         // What the crash left on disk, before anything replays it: whether
         // block 1's BAT entry already says the block is present (the low
         // three bits; 0 is "not present").
-        let raw = std::fs::read(path).unwrap();
-        let bat_1 = BIG_BAT_OFFSET as usize + 8;
-        let present_on_disk =
-            u64::from_le_bytes(raw[bat_1..bat_1 + 8].try_into().unwrap()) & 7 != 0;
+        let bat_1 = BIG_BAT_OFFSET + 8;
+        let present_on_disk = read_u64(path, bat_1) & 7 != 0;
 
         let r = VhdxReader::open(path).expect("the image reopens after the cut");
         let mut got = vec![0u8; new.len()];
@@ -1150,9 +1145,7 @@ fn a_journalled_write_cut_anywhere_reopens_as_before_or_after() {
         // replaying the log can have written it. (The data is the writer's
         // last write, so a replayed allocation can still read as zeros;
         // the BAT is the observable.)
-        let after = std::fs::read(path).unwrap();
-        let present_after =
-            u64::from_le_bytes(after[bat_1..bat_1 + 8].try_into().unwrap()) & 7 != 0;
+        let present_after = read_u64(path, bat_1) & 7 != 0;
         if !present_on_disk && present_after {
             replayed_cuts += 1;
         }
@@ -1198,9 +1191,8 @@ fn an_allocation_leaves_the_file_long_enough_for_the_block_the_bat_names() {
     }
 
     // What the BAT now says about block 1, read straight out of the file.
-    let raw = std::fs::read(&path).unwrap();
-    let bat_1 = BIG_BAT_OFFSET as usize + 8;
-    let entry = u64::from_le_bytes(raw[bat_1..bat_1 + 8].try_into().unwrap());
+    let entry = read_u64(&path, BIG_BAT_OFFSET + 8);
+    let file_bytes = file_len(&path);
     assert_eq!(
         entry & 7,
         6,
@@ -1213,11 +1205,11 @@ fn an_allocation_leaves_the_file_long_enough_for_the_block_the_bat_names() {
          grow the file and this test proves nothing: host_off = {host_off}"
     );
     assert!(
-        raw.len() as u64 >= host_off + u64::from(BIG_BLOCK_SIZE),
+        file_bytes >= host_off + u64::from(BIG_BLOCK_SIZE),
         "the BAT names a block at {host_off} running to {}, and the file is \
          only {} bytes long",
         host_off + u64::from(BIG_BLOCK_SIZE),
-        raw.len()
+        file_bytes
     );
 
     // And the bytes are readable through a reader that knows nothing of the
@@ -1307,7 +1299,7 @@ fn a_dirty_log_whose_chain_cannot_be_assembled_is_refused_at_open() {
     );
     arm_the_log(&path, &entry, &[0x77u8; 16]);
 
-    let before = std::fs::read(&path).unwrap();
+    let before = snapshot(&path);
 
     let err = VhdxReader::open(&path)
         .err()
@@ -1325,7 +1317,7 @@ fn a_dirty_log_whose_chain_cannot_be_assembled_is_refused_at_open() {
     // descriptor did not land, and the log region was not erased, so the
     // entries are still there for a tool that can make sense of them.
     assert!(
-        std::fs::read(&path).unwrap() == before,
+        same_bytes(&path, &before),
         "the refused open changed the image"
     );
 

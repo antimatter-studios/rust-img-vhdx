@@ -869,6 +869,7 @@ pub fn encode_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs_core::BlockRead;
 
     #[test]
     fn encode_then_parse_roundtrip() {
@@ -985,41 +986,58 @@ mod tests {
             .collect()
     }
 
-    /// In-memory device so a chain can be applied and the resulting
-    /// bytes inspected — the only way to state "the successors were not
+    /// A device on disk a chain can be applied to and the resulting bytes
+    /// inspected -- the only way to state "the successors were not
     /// written" as an assertion about the device rather than about the
     /// chain.
-    struct MemDevice(std::sync::Mutex<Vec<u8>>);
+    ///
+    /// It cannot grow: `set_len` keeps the trait's default, `Err(ReadOnly)`.
+    /// And a read or a write past its end panics rather than returning an
+    /// error, so a replay that reached past the device fails the test
+    /// instead of being refused in a way that would let it pass.
+    struct FixedFile {
+        file: Arc<fs_core::FileDevice>,
+        _volume: fs_core::test_support::FileVolume,
+    }
 
-    impl MemDevice {
+    impl FixedFile {
         fn filled(len: usize, fill: u8) -> Arc<dyn BlockDevice> {
-            Arc::new(MemDevice(std::sync::Mutex::new(vec![fill; len])))
+            let volume = crate::test_volume::filled("vhdx-log-fixed", len as u64, fill);
+            Arc::new(FixedFile {
+                file: volume.device(),
+                _volume: volume,
+            })
         }
         fn byte_at(dev: &Arc<dyn BlockDevice>, off: u64) -> u8 {
             let mut b = [0u8; 1];
             fs_core::BlockRead::read_at(dev.as_ref(), off, &mut b).unwrap();
             b[0]
         }
+        fn within(&self, offset: u64, len: usize) {
+            let size = fs_core::BlockRead::size_bytes(self.file.as_ref());
+            assert!(
+                offset
+                    .checked_add(len as u64)
+                    .is_some_and(|end| end <= size),
+                "{len} bytes at {offset} reached past the end of a {size}-byte device"
+            );
+        }
     }
 
-    impl fs_core::BlockRead for MemDevice {
+    impl fs_core::BlockRead for FixedFile {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-            let m = self.0.lock().unwrap();
-            let start = offset as usize;
-            buf.copy_from_slice(&m[start..start + buf.len()]);
-            Ok(())
+            self.within(offset, buf.len());
+            self.file.read_at(offset, buf)
         }
         fn size_bytes(&self) -> u64 {
-            self.0.lock().unwrap().len() as u64
+            self.file.size_bytes()
         }
     }
 
-    impl BlockDevice for MemDevice {
+    impl BlockDevice for FixedFile {
         fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-            let mut m = self.0.lock().unwrap();
-            let start = offset as usize;
-            m[start..start + buf.len()].copy_from_slice(buf);
-            Ok(())
+            self.within(offset, buf.len());
+            self.file.write_at(offset, buf)
         }
         fn is_writable(&self) -> bool {
             true
@@ -1027,69 +1045,67 @@ mod tests {
     }
 
     /// The same device, but one that can be asked to grow -- and that
-    /// REFUSES a write ending past where it currently ends, the way
-    /// `FileDevice` does (rust-fs-core#70, #75).
+    /// REFUSES a write ending past where it currently ends, which is what
+    /// `FileDevice` does (rust-fs-core#70, #75): it is one.
     ///
-    /// `MemDevice` above takes `set_len`'s default, `Err(ReadOnly)`, so it is
+    /// `FixedFile` above takes `set_len`'s default, `Err(ReadOnly)`, so it is
     /// the device that cannot grow. This one is the pair to it: between them
     /// a test can tell "the replay extended the device" from "the replay got
     /// away with writing past its end", which a double that grows on write
     /// cannot distinguish at all.
-    struct GrowableMem {
-        bytes: std::sync::Mutex<Vec<u8>>,
+    struct GrowableFile {
+        file: Arc<fs_core::FileDevice>,
         extensions: std::sync::atomic::AtomicUsize,
+        _volume: fs_core::test_support::FileVolume,
     }
 
-    impl GrowableMem {
-        fn filled(len: usize, fill: u8) -> Arc<GrowableMem> {
-            Arc::new(GrowableMem {
-                bytes: std::sync::Mutex::new(vec![fill; len]),
+    impl GrowableFile {
+        fn filled(len: usize, fill: u8) -> Arc<GrowableFile> {
+            let volume = crate::test_volume::filled("vhdx-log-growable", len as u64, fill);
+            Arc::new(GrowableFile {
+                file: volume.device(),
                 extensions: std::sync::atomic::AtomicUsize::new(0),
+                _volume: volume,
             })
         }
         fn len(&self) -> usize {
-            self.bytes.lock().unwrap().len()
+            fs_core::BlockRead::size_bytes(self) as usize
         }
         fn byte_at(&self, off: u64) -> u8 {
-            self.bytes.lock().unwrap()[off as usize]
+            let mut b = [0u8; 1];
+            fs_core::BlockRead::read_at(self, off, &mut b).unwrap();
+            b[0]
         }
         fn extensions(&self) -> usize {
             self.extensions.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
-    impl fs_core::BlockRead for GrowableMem {
+    impl fs_core::BlockRead for GrowableFile {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-            let m = self.bytes.lock().unwrap();
-            let start = offset as usize;
-            buf.copy_from_slice(&m[start..start + buf.len()]);
-            Ok(())
+            let size = self.file.size_bytes();
+            assert!(
+                offset
+                    .checked_add(buf.len() as u64)
+                    .is_some_and(|end| end <= size),
+                "a read of {} bytes at {offset} reached past the end of a {size}-byte device",
+                buf.len()
+            );
+            self.file.read_at(offset, buf)
         }
         fn size_bytes(&self) -> u64 {
-            self.bytes.lock().unwrap().len() as u64
+            self.file.size_bytes()
         }
     }
 
-    impl BlockDevice for GrowableMem {
+    impl BlockDevice for GrowableFile {
         fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-            let mut m = self.bytes.lock().unwrap();
-            let end = offset + buf.len() as u64;
-            if end > m.len() as u64 {
-                return Err(fs_core::Error::OutOfBounds {
-                    offset,
-                    len: buf.len() as u64,
-                    size: m.len() as u64,
-                });
-            }
-            let start = offset as usize;
-            m[start..start + buf.len()].copy_from_slice(buf);
-            Ok(())
+            self.file.write_at(offset, buf)
         }
         fn set_len(&self, new_len: u64) -> fs_core::Result<()> {
             self.extensions
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.bytes.lock().unwrap().resize(new_len as usize, 0);
-            Ok(())
+            self.file.set_len(new_len)
         }
         fn can_grow(&self) -> bool {
             true
@@ -1140,22 +1156,22 @@ mod tests {
         let mut region = contiguous_chain(4);
         region[2 * ONE_WRITE_ENTRY_LEN + LOG_SECTOR_SIZE + 100] ^= 0xFF;
 
-        let dev = MemDevice::filled(8 * 1024 * 1024, 0xCC);
+        let dev = FixedFile::filled(8 * 1024 * 1024, 0xCC);
         apply_chain(
             &dev,
             &collect_replay_chain(&region, &LIVE_GUID).expect("the region is examinable"),
         )
         .unwrap();
 
-        assert_eq!(MemDevice::byte_at(&dev, target_of(1)), 0x11);
-        assert_eq!(MemDevice::byte_at(&dev, target_of(2)), 0x12);
+        assert_eq!(FixedFile::byte_at(&dev, target_of(1)), 0x11);
+        assert_eq!(FixedFile::byte_at(&dev, target_of(2)), 0x12);
         assert_eq!(
-            MemDevice::byte_at(&dev, target_of(3)),
+            FixedFile::byte_at(&dev, target_of(3)),
             0xCC,
             "the torn entry itself must not be applied"
         );
         assert_eq!(
-            MemDevice::byte_at(&dev, target_of(4)),
+            FixedFile::byte_at(&dev, target_of(4)),
             0xCC,
             "applying entry 4 without entry 3 is the state the log exists to prevent"
         );
@@ -1423,11 +1439,11 @@ mod tests {
             _ => panic!("expected a zero descriptor"),
         }
 
-        let dev = MemDevice::filled(4 * 1024 * 1024, 0xCC);
+        let dev = FixedFile::filled(4 * 1024 * 1024, 0xCC);
         apply_chain(&dev, &chain).unwrap();
-        assert_eq!(MemDevice::byte_at(&dev, 2 * 1024 * 1024), 0);
-        assert_eq!(MemDevice::byte_at(&dev, 2 * 1024 * 1024 + 8191), 0);
-        assert_eq!(MemDevice::byte_at(&dev, 2 * 1024 * 1024 + 8192), 0xCC);
+        assert_eq!(FixedFile::byte_at(&dev, 2 * 1024 * 1024), 0);
+        assert_eq!(FixedFile::byte_at(&dev, 2 * 1024 * 1024 + 8191), 0);
+        assert_eq!(FixedFile::byte_at(&dev, 2 * 1024 * 1024 + 8192), 0xCC);
     }
 
     /// A log may legitimately grow the file: `last_file_offset` is the
@@ -1612,13 +1628,13 @@ mod tests {
         let chain = collect_replay_chain(&region, &LIVE_GUID).expect("the region is examinable");
         assert_eq!(chain.len(), 1, "the entry itself is well formed");
 
-        let dev = MemDevice::filled(4 * 1024 * 1024, 0xCC);
+        let dev = FixedFile::filled(4 * 1024 * 1024, 0xCC);
         assert!(
             apply_chain(&dev, &chain).is_err(),
             "replay accepted a span of u64::MAX bytes on a 4 MiB device"
         );
         assert_eq!(
-            MemDevice::byte_at(&dev, 2 * 1024 * 1024),
+            FixedFile::byte_at(&dev, 2 * 1024 * 1024),
             0xCC,
             "the refused span was written anyway, up to where the device ended"
         );
@@ -1633,7 +1649,7 @@ mod tests {
             &zero_descriptor_entry(1, &LIVE_GUID, 1 << 40, 4096),
         );
         let chain = collect_replay_chain(&region, &LIVE_GUID).expect("the region is examinable");
-        let dev = MemDevice::filled(4 * 1024 * 1024, 0xCC);
+        let dev = FixedFile::filled(4 * 1024 * 1024, 0xCC);
         assert!(apply_chain(&dev, &chain).is_err());
     }
 
@@ -1658,7 +1674,7 @@ mod tests {
         let chain = collect_replay_chain(&region, &LIVE_GUID).expect("the region is examinable");
         assert_eq!(chain.len(), 1, "the entry itself is well formed");
 
-        let dev = MemDevice::filled(4 * 1024 * 1024, 0xCC);
+        let dev = FixedFile::filled(4 * 1024 * 1024, 0xCC);
         assert!(
             apply_chain(&dev, &chain).is_err(),
             "replay wrote a sector at byte 2^40 of a 4 MiB device"
@@ -1703,7 +1719,7 @@ mod tests {
         let chain = collect_replay_chain(&region, &LIVE_GUID).expect("the region is examinable");
         assert_eq!(chain.len(), 1, "the entry itself is well formed");
 
-        let dev = GrowableMem::filled(SIZE as usize, 0xCC);
+        let dev = GrowableFile::filled(SIZE as usize, 0xCC);
         let as_dev: Arc<dyn BlockDevice> = dev.clone();
         apply_chain(&as_dev, &chain).expect("a chain that grows the file replays");
 
@@ -1758,7 +1774,7 @@ mod tests {
         );
         let chain = collect_replay_chain(&region, &LIVE_GUID).expect("the region is examinable");
 
-        let dev = MemDevice::filled(SIZE as usize, 0xCC);
+        let dev = FixedFile::filled(SIZE as usize, 0xCC);
         let err = apply_chain(&dev, &chain)
             .expect_err("a device that cannot grow accepted a chain that needs it to");
         let text = format!("{err}");
@@ -1767,7 +1783,7 @@ mod tests {
             "the refusal does not say the device could not be extended: {text}"
         );
         assert_eq!(
-            MemDevice::byte_at(&dev, 1024 * 1024),
+            FixedFile::byte_at(&dev, 1024 * 1024),
             0xCC,
             "a descriptor landed before the refusal"
         );
@@ -1792,10 +1808,10 @@ mod tests {
         let chain = collect_replay_chain(&region, &LIVE_GUID).expect("the region is examinable");
         assert_eq!(chain.len(), 2);
 
-        let dev = MemDevice::filled(4 * 1024 * 1024, 0xCC);
+        let dev = FixedFile::filled(4 * 1024 * 1024, 0xCC);
         assert!(apply_chain(&dev, &chain).is_err());
         assert_eq!(
-            MemDevice::byte_at(&dev, 1024 * 1024),
+            FixedFile::byte_at(&dev, 1024 * 1024),
             0xCC,
             "the first descriptor of a chain that was going to be refused \
              was applied anyway"

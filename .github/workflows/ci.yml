@@ -328,7 +328,9 @@ jobs:
           # 2: test-package-cli.sh moved to rust-fs-core with the script it
           # tested (tests/package_cli.rs there), so one guard fewer is here.
           # 3: test-ci-profile.sh, the CI profile's truth table.
-          floor=3
+          # 4: test-disk-images-on-disk.sh, no test holds a disk image in
+          # memory.
+          floor=4
           echo "ran $ran script tests, $failed failed (floor $floor)"
           [ "$failed" -eq 0 ] || exit 1
           [ "$ran" -ge "$floor" ] || { echo "::error::ran $ran script tests, floor is $floor"; exit 1; }

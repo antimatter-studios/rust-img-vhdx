@@ -1612,34 +1612,11 @@ mod shared_helper_tests {
     /// `write_zeros` writes the whole range, in bounded pieces.
     #[test]
     fn write_zeros_covers_the_range_it_is_given() {
-        struct Mem(std::sync::Mutex<Vec<u8>>);
-        impl fs_core::BlockRead for Mem {
-            fn read_at(&self, off: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-                let b = self.0.lock().unwrap();
-                let s = off as usize;
-                buf.copy_from_slice(&b[s..s + buf.len()]);
-                Ok(())
-            }
-            fn size_bytes(&self) -> u64 {
-                self.0.lock().unwrap().len() as u64
-            }
-        }
-        impl BlockDevice for Mem {
-            fn write_at(&self, off: u64, buf: &[u8]) -> fs_core::Result<()> {
-                let mut b = self.0.lock().unwrap();
-                let s = off as usize;
-                b[s..s + buf.len()].copy_from_slice(buf);
-                Ok(())
-            }
-            fn is_writable(&self) -> bool {
-                true
-            }
-        }
-        let dev: Arc<dyn BlockDevice> = Arc::new(Mem(std::sync::Mutex::new(vec![
-            0xAAu8;
-            ZERO_CHUNK * 2
-                + 64
-        ])));
+        // On disk, like every test's volume: two chunks and a little, so the
+        // range crosses a chunk boundary.
+        let volume =
+            crate::test_volume::filled("vhdx-write-zeros", (ZERO_CHUNK * 2 + 64) as u64, 0xAA);
+        let dev: Arc<dyn BlockDevice> = volume.device();
         // Dirty the range first so zeroing is observable.
         dev.write_at(0, &[0xFFu8; 128]).unwrap();
         write_zeros(&dev, 0, (ZERO_CHUNK + 32) as u64).expect("zero");

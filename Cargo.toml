@@ -75,6 +75,12 @@ clap = { version = "4.5", optional = true, default-features = false, features = 
 crc32c = "0.6"
 
 [dev-dependencies]
+# rust-fs-core again, for the tests: `test-support` keeps every test's disk
+# image in a file (`fs_core::test_support::FileVolume`), never in memory, and
+# 0.5.2 is the release that has it, with the salvage conformance set that
+# reads its images as sources (`run_sources`). The normal dependency above is
+# unchanged; cargo resolves the two to one core.
+rust-fs-core = { version = "0.5.2", features = ["layers", "test-support"] }
 # YAML parser for tests/ci_profile.rs, which reads .github/workflows/ci.yml
 # and refuses if the debug run that lets the PR gate see an arithmetic
 # overflow has been removed or disabled. It PARSES the file rather than

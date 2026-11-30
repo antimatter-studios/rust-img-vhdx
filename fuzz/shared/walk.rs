@@ -19,6 +19,11 @@ use fs_core::{BlockDevice, BlockRead, Result as BlockResult};
 /// `BlockDevice` as well as `BlockRead` because `open_on_device` asks
 /// for one; the default `write_at` returns `ReadOnly`, which is the
 /// right answer here and keeps the fuzzing read-only.
+///
+/// For the explorer only: libFuzzer hands it each case as bytes. The gate
+/// in `tests/fuzz_decoders.rs` opens its image seed from the file instead,
+/// through [`walk_device`], and never builds one of these.
+// in memory on purpose: libFuzzer's input is a byte slice already in memory.
 pub struct Bytes(pub Vec<u8>);
 
 impl BlockRead for Bytes {
@@ -60,7 +65,12 @@ pub const READ_BUDGET: u64 = 1 << 20;
 /// refused; what it may not do is panic, hang, or read somebody else's
 /// memory.
 pub fn walk(image: &[u8]) {
-    let dev: std::sync::Arc<dyn BlockDevice> = std::sync::Arc::new(Bytes(image.to_vec()));
+    walk_device(std::sync::Arc::new(Bytes(image.to_vec())));
+}
+
+/// [`walk`], over an image already presented as a device: one on disk, with
+/// a case's mutations laid over it, so a whole image is never held.
+pub fn walk_device(dev: std::sync::Arc<dyn BlockDevice>) {
     let Ok(reader) = img_vhdx::VhdxReader::open_on_device(dev) else {
         return;
     };

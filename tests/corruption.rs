@@ -46,13 +46,11 @@ fn patch(path: &std::path::Path, offset: u64, bytes: &[u8]) {
 /// the second kind possible — otherwise the file fails as a checksum
 /// mismatch and never reaches the check under test.
 fn patch_header_field(path: &std::path::Path, slot: u64, field_offset: usize, bytes: &[u8]) {
-    let mut image = std::fs::read(path).unwrap();
-    let at = slot as usize;
-    image[at + field_offset..at + field_offset + bytes.len()].copy_from_slice(bytes);
-    let crc = img_vhdx::header::compute_crc(&image[at..at + HEADER_SIZE])
-        .expect("a full-size header slot");
-    image[at + 4..at + 8].copy_from_slice(&crc.to_le_bytes());
-    std::fs::write(path, &image).unwrap();
+    let mut header = read_region(path, slot, HEADER_SIZE);
+    header[field_offset..field_offset + bytes.len()].copy_from_slice(bytes);
+    let crc = img_vhdx::header::compute_crc(&header).expect("a full-size header slot");
+    header[4..8].copy_from_slice(&crc.to_le_bytes());
+    write_region(path, slot, &header);
 }
 
 /// The header's `version` field, at offset 66, patched in the first
@@ -255,20 +253,18 @@ fn an_unknown_optional_region_is_ignored() {
 /// CRC-32C, so the image fails for the reason the test is about rather
 /// than for a checksum.
 fn append_region_entry(path: &std::path::Path, table_offset: u64, guid: [u8; 16], required: bool) {
-    let mut image = std::fs::read(path).unwrap();
-    let at = table_offset as usize;
-    let count = u32::from_le_bytes(image[at + 8..at + 12].try_into().unwrap()) as usize;
-    let off = at + 16 + count * 32;
-    image[off..off + 16].copy_from_slice(&guid);
-    image[off + 16..off + 24].copy_from_slice(&0u64.to_le_bytes());
-    image[off + 24..off + 28].copy_from_slice(&0u32.to_le_bytes());
-    image[off + 28..off + 32].copy_from_slice(&u32::from(required).to_le_bytes());
-    image[at + 8..at + 12].copy_from_slice(&((count + 1) as u32).to_le_bytes());
-    image[at + 4..at + 8].fill(0);
-    let crc = img_vhdx::region_table::compute_crc(&image[at..at + REGION_TABLE_SIZE])
-        .expect("a full-size region table");
-    image[at + 4..at + 8].copy_from_slice(&crc.to_le_bytes());
-    std::fs::write(path, &image).unwrap();
+    let mut table = read_region(path, table_offset, REGION_TABLE_SIZE);
+    let count = u32::from_le_bytes(table[8..12].try_into().unwrap()) as usize;
+    let off = 16 + count * 32;
+    table[off..off + 16].copy_from_slice(&guid);
+    table[off + 16..off + 24].copy_from_slice(&0u64.to_le_bytes());
+    table[off + 24..off + 28].copy_from_slice(&0u32.to_le_bytes());
+    table[off + 28..off + 32].copy_from_slice(&u32::from(required).to_le_bytes());
+    table[8..12].copy_from_slice(&((count + 1) as u32).to_le_bytes());
+    table[4..8].fill(0);
+    let crc = img_vhdx::region_table::compute_crc(&table).expect("a full-size region table");
+    table[4..8].copy_from_slice(&crc.to_le_bytes());
+    write_region(path, table_offset, &table);
 }
 
 #[test]
@@ -370,7 +366,7 @@ fn big_vhdx_with_log_region(name: &str, log_offset: u64, log_length: u32) -> Tem
 fn a_log_region_over_the_metadata_region_is_refused_at_open() {
     let path = big_vhdx_with_log_region("log_over_meta", BIG_METADATA_OFFSET, BIG_LOG_LENGTH);
 
-    let before = std::fs::read(&path).unwrap();
+    let before = snapshot(&path);
     let err = VhdxReader::open_rw(&path)
         .err()
         .expect("a log region on top of the metadata region must be refused");
@@ -380,9 +376,8 @@ fn a_log_region_over_the_metadata_region_is_refused_at_open() {
     // opening read-write and writing one 4 KiB sector turned the
     // metadata table's "metadata" signature into "loge" and the next
     // open into BadMetadata("signature mismatch").
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        before,
+    assert!(
+        same_bytes(&path, &before),
         "the refusal must not have touched the file"
     );
 }
@@ -499,21 +494,22 @@ fn a_dirty_log_over_the_metadata_region_is_refused_with_the_region_intact() {
         )
         .unwrap();
     }
-    let before = std::fs::read(&path).unwrap();
+    let before = snapshot(&path);
 
     let err = VhdxReader::open_rw(&path)
         .err()
         .expect("a dirty log on top of the metadata region must be refused");
     assert!(matches!(err, Error::Corrupt(_)), "got {err:?}");
 
-    let after = std::fs::read(&path).unwrap();
-    let meta = BIG_METADATA_OFFSET as usize;
     assert_eq!(
-        &after[meta..meta + 16],
-        &before[meta..meta + 16],
+        read_region(&path, BIG_METADATA_OFFSET, 16),
+        read_region(&before, BIG_METADATA_OFFSET, 16),
         "the metadata region must be untouched"
     );
-    assert_eq!(after, before, "nothing at all should have been written");
+    assert!(
+        same_bytes(&path, &before),
+        "nothing at all should have been written"
+    );
 }
 
 /// The erase is deferred until the region table has said the log region
@@ -568,9 +564,8 @@ fn a_replayable_chain_at_a_hostile_log_offset_does_not_erase_the_region() {
     // Precondition: the chain is genuinely replayable, so `replayed`
     // becomes true and step 4c is reached. Without this the test would
     // pass on the overlap check the way its neighbour does.
-    let before = std::fs::read(&path).unwrap();
     assert_eq!(
-        &before[BIG_METADATA_OFFSET as usize..BIG_METADATA_OFFSET as usize + 4],
+        read_region(&path, BIG_METADATA_OFFSET, 4),
         b"loge",
         "the fixture must actually contain a log entry"
     );
@@ -580,10 +575,9 @@ fn a_replayable_chain_at_a_hostile_log_offset_does_not_erase_the_region() {
         .expect("a log region over a declared region must be refused");
     assert!(matches!(err, Error::Corrupt(_)), "got {err:?}");
 
-    let after = std::fs::read(&path).unwrap();
     assert_eq!(
-        &after[MARKER_AT as usize..MARKER_AT as usize + 16],
-        &[0xC5u8; 16],
+        read_region(&path, MARKER_AT, 16),
+        [0xC5u8; 16],
         "the log region was erased before anything said it could be"
     );
 }
@@ -634,15 +628,15 @@ fn a_refused_image_is_not_written_to_by_the_replay_that_precedes_the_refusal() {
         f.write_all_at(&hdr, HEADER2_OFFSET).unwrap();
     }
 
-    let before = std::fs::read(&path).unwrap();
+    let before = snapshot(&path);
     assert_eq!(
-        &before[BIG_METADATA_OFFSET as usize..BIG_METADATA_OFFSET as usize + 4],
+        read_region(&before, BIG_METADATA_OFFSET, 4),
         b"loge",
         "the fixture must actually contain a log entry"
     );
     assert_ne!(
-        &before[TARGET as usize..TARGET as usize + 8],
-        &[0xEEu8; 8],
+        read_region(&before, TARGET, 8),
+        [0xEEu8; 8],
         "the target already holds what replay would write, so this test could not tell"
     );
 
@@ -662,20 +656,19 @@ fn a_refused_image_is_not_written_to_by_the_replay_that_precedes_the_refusal() {
         other => panic!("got {other:?}"),
     }
 
-    let after = std::fs::read(&path).unwrap();
     assert_eq!(
-        &after[TARGET as usize..TARGET as usize + 8],
-        &before[TARGET as usize..TARGET as usize + 8],
+        read_region(&path, TARGET, 8),
+        read_region(&before, TARGET, 8),
         "the chain was applied before the refusal, so a caller told the file is bad \
          is holding a file this reader has just modified"
     );
     assert_eq!(
-        after.len(),
-        before.len(),
+        file_len(&path),
+        file_len(&before),
         "the file changed size on an open that failed"
     );
     assert!(
-        after == before,
+        same_bytes(&path, &before),
         "the refused open modified the image somewhere"
     );
 }
@@ -719,7 +712,7 @@ fn a_forged_chain_that_would_erase_the_image_is_refused_before_it_runs() {
         f.write_all_at(&hdr, HEADER2_OFFSET).unwrap();
     }
 
-    let before = std::fs::read(&path).unwrap();
+    let before = snapshot(&path);
     let err = VhdxReader::open_rw(&path)
         .err()
         .expect("a log region over a declared region must be refused");
@@ -731,13 +724,15 @@ fn a_forged_chain_that_would_erase_the_image_is_refused_before_it_runs() {
         other => panic!("got {other:?}"),
     }
 
-    let after = std::fs::read(&path).unwrap();
     assert_eq!(
-        &after[..8],
+        read_region(&path, 0, 8),
         b"vhdxfile",
         "the file identifier was erased by a replay the reader then refused"
     );
-    assert!(after == before, "the refused open modified the image");
+    assert!(
+        same_bytes(&path, &before),
+        "the refused open modified the image"
+    );
 }
 
 /// The check after replay is not a duplicate of the one before it.
@@ -804,9 +799,8 @@ fn a_replay_that_moves_a_region_onto_the_log_is_refused_after_it_runs() {
     // And the replay really did happen — otherwise this would be the
     // pre-replay check firing and the test would prove nothing about
     // the second one.
-    let after = std::fs::read(&path).unwrap();
     assert_eq!(
-        &after[REGION_TABLE1_OFFSET as usize..REGION_TABLE1_OFFSET as usize + 4096],
+        read_region(&path, REGION_TABLE1_OFFSET, 4096),
         &hostile_table[..4096],
         "the chain was not applied, so this test did not reach the check it is about"
     );
