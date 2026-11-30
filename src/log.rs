@@ -869,7 +869,6 @@ pub fn encode_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fs_core::BlockRead;
 
     #[test]
     fn encode_then_parse_roundtrip() {

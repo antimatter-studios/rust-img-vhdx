@@ -72,6 +72,7 @@ pub use temp_path::TempPath;
 
 #[path = "on_disk.rs"]
 pub mod on_disk;
+#[allow(unused_imports)]
 pub use on_disk::{file_len, read_region, read_u64, same_bytes, write_region};
 
 /// A `.vhdx` fixture path for the synthetic and corruption suites.
