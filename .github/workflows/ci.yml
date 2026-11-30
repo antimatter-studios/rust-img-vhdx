@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: antimatter-studios/rust-fs-core
-          ref: v0.5.1
+          ref: b81193d2ea2691f18f01ddec697466332493d03f
           path: rust-fs-core
       - name: Classify the change
         id: c
@@ -122,7 +122,7 @@ jobs:
         #
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -217,7 +217,7 @@ jobs:
         # the `test` job above for why it used to be two.
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -265,7 +265,7 @@ jobs:
       # the docs step below was added. Same ref as every other job.
       - name: clone rust-fs-core sibling
         shell: bash
-        run: git clone --depth 1 --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+        run: git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -328,7 +328,9 @@ jobs:
           # 2: test-package-cli.sh moved to rust-fs-core with the script it
           # tested (tests/package_cli.rs there), so one guard fewer is here.
           # 3: test-ci-profile.sh, the CI profile's truth table.
-          floor=3
+          # 4: test-disk-images-on-disk.sh, no test holds a disk image in
+          # memory.
+          floor=4
           echo "ran $ran script tests, $failed failed (floor $floor)"
           [ "$failed" -eq 0 ] || exit 1
           [ "$ran" -ge "$floor" ] || { echo "::error::ran $ran script tests, floor is $floor"; exit 1; }
@@ -354,7 +356,7 @@ jobs:
         # the `test` job above for why it used to be two.
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
       - name: install qemu-utils
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils
       - uses: dtolnay/rust-toolchain@stable
@@ -441,7 +443,7 @@ jobs:
         # the `test` job above for why it used to be two.
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
       - name: install qemu-utils, jq and man
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils jq man-db
       - uses: dtolnay/rust-toolchain@stable
@@ -571,7 +573,7 @@ jobs:
       - name: clone rust-fs-core sibling
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -615,7 +617,7 @@ jobs:
       - name: clone rust-fs-core sibling
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0

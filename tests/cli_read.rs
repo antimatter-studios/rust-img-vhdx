@@ -38,7 +38,7 @@ fn dirty_image(name: &str) -> TempPath {
 #[test]
 fn info_reports_a_log_to_replay_as_dirty_and_leaves_the_file_alone() {
     let path = dirty_image("cli-dirty-info");
-    let before = std::fs::read(&path).unwrap();
+    let before = snapshot(&path);
 
     let out = img(&path, &["get", "dirty", "--text"]);
     assert!(
@@ -48,7 +48,7 @@ fn info_reports_a_log_to_replay_as_dirty_and_leaves_the_file_alone() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "true");
     assert!(
-        std::fs::read(&path).unwrap() == before,
+        same_bytes(&path, &before),
         "info wrote to the image it was asked to look at"
     );
 
@@ -61,7 +61,7 @@ fn info_reports_a_log_to_replay_as_dirty_and_leaves_the_file_alone() {
 #[test]
 fn read_serves_the_replayed_bytes_and_leaves_the_file_alone() {
     let path = dirty_image("cli-dirty-read");
-    let before = std::fs::read(&path).unwrap();
+    let before = snapshot(&path);
     let block0 = pattern_block(9);
 
     let out = img(&path, &["read", "--offset", "4096", "--length", "12288"]);
@@ -82,7 +82,7 @@ fn read_serves_the_replayed_bytes_and_leaves_the_file_alone() {
         "after the entry"
     );
     assert!(
-        std::fs::read(&path).unwrap() == before,
+        same_bytes(&path, &before),
         "read wrote to the image it was asked to read"
     );
 }

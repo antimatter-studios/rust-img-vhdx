@@ -39,7 +39,7 @@ fn one_block_image(name: &str) -> TempPath {
 #[test]
 fn write_refuses_an_input_past_the_virtual_disk_by_its_length() {
     let image = one_block_image("cli-past-end");
-    let before = std::fs::read(&image).unwrap();
+    let before = snapshot(&image);
 
     let input = tmp_path("cli-past-end-input");
     std::fs::File::create(&input)
@@ -60,7 +60,7 @@ fn write_refuses_an_input_past_the_virtual_disk_by_its_length() {
         "refused, but not by its length: {stderr}"
     );
     assert!(
-        std::fs::read(&image).unwrap() == before,
+        same_bytes(&image, &before),
         "the refused write changed the image"
     );
 
@@ -83,7 +83,7 @@ fn write_refuses_an_input_past_the_virtual_disk_by_its_length() {
 #[test]
 fn write_refuses_a_piped_input_past_the_virtual_disk_before_writing() {
     let image = one_block_image("cli-pipe-past-end");
-    let before = std::fs::read(&image).unwrap();
+    let before = snapshot(&image);
 
     let mut child = img(&[image.to_str().unwrap(), "write", "--offset", "512"])
         .stdin(Stdio::piped())
@@ -104,7 +104,7 @@ fn write_refuses_a_piped_input_past_the_virtual_disk_before_writing() {
     );
     assert!(stderr.contains("more than"), "{stderr}");
     assert!(
-        std::fs::read(&image).unwrap() == before,
+        same_bytes(&image, &before),
         "the refused write changed the image"
     );
 }
@@ -114,13 +114,13 @@ fn write_refuses_a_piped_input_past_the_virtual_disk_before_writing() {
 #[test]
 fn write_refuses_the_image_as_its_own_input() {
     let image = one_block_image("cli-self");
-    let before = std::fs::read(&image).unwrap();
+    let before = snapshot(&image);
     let wrote = write_from_file(&image, "0", &image);
     let stderr = String::from_utf8_lossy(&wrote.stderr);
     assert!(!wrote.status.success(), "an image was written into itself");
     assert!(stderr.contains("is the image being written"), "{stderr}");
     assert!(
-        std::fs::read(&image).unwrap() == before,
+        same_bytes(&image, &before),
         "the refused write changed the image"
     );
 }

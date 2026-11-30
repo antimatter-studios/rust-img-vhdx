@@ -70,12 +70,27 @@ impl WriteAt for File {
 pub mod temp_path;
 pub use temp_path::TempPath;
 
+#[path = "on_disk.rs"]
+pub mod on_disk;
+#[allow(unused_imports)]
+pub use on_disk::{file_len, read_region, read_u64, same_bytes, write_region};
+
 /// A `.vhdx` fixture path for the synthetic and corruption suites.
 pub fn tmp_path(name: &str) -> TempPath {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     TempPath::named(format!("vhdx_synth_{}_{n}_{name}.vhdx", std::process::id()))
+}
+
+/// A copy of the image as it is now, on disk, for a before-and-after
+/// comparison with [`same_bytes`]. The operating system copies it; the test
+/// never holds it.
+pub fn snapshot(path: &Path) -> TempPath {
+    let copy = tmp_path("snapshot");
+    std::fs::copy(path, &copy)
+        .unwrap_or_else(|e| panic!("copy {} to {}: {e}", path.display(), copy.display()));
+    copy
 }
 
 /// Encode a 4 KiB header with a valid CRC-32C. `seq` is the sequence

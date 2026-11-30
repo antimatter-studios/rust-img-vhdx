@@ -32,9 +32,16 @@
 //! about 17 KB because it is nearly all zeros.
 //!
 //! That image gets a much smaller case budget than the section targets,
-//! which is what `cases` on each target is for: every case copies the
-//! whole buffer, and 16 MB per case at the section targets' rate would
-//! be minutes rather than seconds.
+//! which is what `cases` on each target is for: every case opens and
+//! reads a whole image, and a whole image per case at the section
+//! targets' rate would be minutes rather than seconds.
+//!
+//! # The image seed stays on disk
+//!
+//! A section seed is a structure of at most 64 KiB, and its cases are
+//! mutated copies of it in memory. The image seed is not copied: it is
+//! opened read-only from its file, and each case's mutations are patches
+//! laid over it, so only the bytes a case changed are held.
 //!
 //! # The corpus is an oracle
 //!
@@ -45,15 +52,29 @@
 //! with no `qemu-img` installed.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-// The in-memory device and the bounded walk, shared verbatim with the
-// explorer. See fuzz/shared/walk.rs for why it is included rather than
-// depended on.
-include!("../fuzz/shared/walk.rs");
+// The bounded walk, shared verbatim with the explorer. See
+// fuzz/shared/walk.rs for why it is included rather than depended on. The
+// gate uses only `walk_device`; `walk` and its in-memory `Bytes` are the
+// explorer's, which libFuzzer hands its cases as bytes.
+#[allow(dead_code)]
+mod shared {
+    include!("../fuzz/shared/walk.rs");
+}
+use shared::walk_device;
+
+// Seeds are read and patched where they are, by the one file of helpers
+// every suite uses.
+#[path = "common/on_disk.rs"]
+mod on_disk;
+use on_disk::{file_len, read_region, ReadOnly};
+
+use fs_core::layers::conformance::salvage::Overlay;
+use fs_core::{BlockDevice, BlockRead};
 
 /// Distinct starting points for the mutation stream. Fixed, so a
 /// failure reproduces from the message alone.
@@ -74,11 +95,20 @@ struct Target {
     /// Mutated cases per (seed, starting point) pair.
     ///
     /// Per target rather than one constant, because a case costs what
-    /// its seed costs to copy and to run. A 64 KiB region table is
-    /// cheap; a 16 MB image opened and read is not, and giving both the
+    /// its seed costs to mutate and to run. A 64 KiB region table is
+    /// cheap; a 9 MB image opened and read is not, and giving both the
     /// same budget would mean either a slow gate or a shallow one.
     cases: usize,
-    run: fn(&[u8]),
+    run: Run,
+}
+
+/// How a target is handed a case.
+enum Run {
+    /// A structure: the seed's bytes, mutated in memory.
+    Section(fn(&[u8])),
+    /// A whole image: the seed's file, opened read-only, with the case's
+    /// mutations laid over it.
+    Image(fn(Arc<dyn BlockDevice>)),
 }
 
 fn targets() -> Vec<Target> {
@@ -87,34 +117,34 @@ fn targets() -> Vec<Target> {
             corpus: "image",
             name: "image",
             cases: 12,
-            run: walk,
+            run: Run::Image(walk_device),
         },
         Target {
             corpus: "header",
             name: "header",
             cases: 256,
-            run: |b| {
+            run: Run::Section(|b| {
                 let _ = img_vhdx::header::Header::parse(b);
                 let _ = img_vhdx::header::compute_crc(b);
-            },
+            }),
         },
         Target {
             corpus: "region_table",
             name: "region_table",
             cases: 128,
-            run: |b| {
+            run: Run::Section(|b| {
                 if let Ok(table) = img_vhdx::region_table::RegionTable::parse(b) {
                     let _ = table.unknown_required();
                     let _ = table.find(&[0u8; 16]);
                 }
                 let _ = img_vhdx::region_table::compute_crc(b);
-            },
+            }),
         },
         Target {
             corpus: "metadata",
             name: "metadata",
             cases: 128,
-            run: |b| {
+            run: Run::Section(|b| {
                 if let Ok(table) = img_vhdx::metadata::MetadataTable::parse(b.to_vec()) {
                     let _ = table.unknown_required();
                     if let Some(item) = table.item_data(&[0u8; 16]) {
@@ -122,13 +152,13 @@ fn targets() -> Vec<Target> {
                     }
                 }
                 let _ = img_vhdx::metadata::FileParameters::parse(b);
-            },
+            }),
         },
         Target {
             corpus: "log",
             name: "log",
             cases: 128,
-            run: |b| {
+            run: Run::Section(|b| {
                 // NOT an all-zero GUID: `collect_replay_chain`
                 // returns an empty chain immediately for one, which is
                 // how a cleanly-closed image says "nothing to replay".
@@ -141,7 +171,7 @@ fn targets() -> Vec<Target> {
                 }
                 let _ = img_vhdx::log::collect_replay_chain(b, &guid);
                 let _ = img_vhdx::log::collect_replay_chain(b, &guid);
-            },
+            }),
         },
     ]
 }
@@ -152,24 +182,47 @@ fn corpus_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus")
 }
 
-fn seeds(corpus: &str) -> Vec<(String, Vec<u8>)> {
+/// Every seed of a corpus, by name, and the file that holds it.
+fn seeds(corpus: &str) -> Vec<(String, PathBuf)> {
     let dir = corpus_root().join(corpus);
-    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("reading the corpus directory {}: {e}", dir.display()))
         .map(|entry| {
             let path = entry.expect("corpus directory entry").path();
-            let bytes = std::fs::read(&path)
-                .unwrap_or_else(|e| panic!("reading the seed {}: {e}", path.display()));
             let name = path
                 .file_name()
                 .expect("seed file name")
                 .to_string_lossy()
                 .into_owned();
-            (name, bytes)
+            (name, path)
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+/// The most a section seed may hold: it is one structure, and its cases
+/// are copies of it in memory.
+const SECTION_LIMIT: u64 = 64 << 10;
+
+/// A section seed's bytes.
+fn section(path: &Path) -> Vec<u8> {
+    let len = file_len(path);
+    assert!(
+        len <= SECTION_LIMIT,
+        "the section seed {} is {len} bytes, more than a structure's {SECTION_LIMIT}; \
+         a whole image belongs in fuzz/corpus/image, opened from its file",
+        path.display()
+    );
+    read_region(path, 0, len as usize)
+}
+
+/// An image seed, opened read-only from its file.
+fn image(path: &Path) -> Arc<dyn BlockRead> {
+    Arc::new(
+        fs_core::FileDevice::open(path)
+            .unwrap_or_else(|e| panic!("opening the seed {}: {e}", path.display())),
+    )
 }
 
 // ---------------------------------------------------------------- mutation
@@ -210,36 +263,104 @@ impl Rng {
 /// file nine times out of ten, where nothing parses it. Half the
 /// mutations are aimed at the first two blocks, which is where the
 /// superblock, the inode table and the directory blocks are.
-fn mutate(seed: &[u8], rng: &mut Rng) -> Vec<u8> {
-    let mut out = seed.to_vec();
-    if out.is_empty() {
-        return out;
+/// What a mutation changes: a section's bytes in memory, or an image on
+/// disk with patches laid over it. The same mutations, drawn from the same
+/// stream, either way.
+trait Mutable {
+    fn len(&self) -> usize;
+    fn get(&self, at: usize, out: &mut [u8]);
+    fn set(&mut self, at: usize, bytes: &[u8]);
+}
+
+impl Mutable for Vec<u8> {
+    fn len(&self) -> usize {
+        Vec::len(self)
     }
-    let metadata_end = out.len().min(8192);
+
+    fn get(&self, at: usize, out: &mut [u8]) {
+        out.copy_from_slice(&self[at..at + out.len()]);
+    }
+
+    fn set(&mut self, at: usize, bytes: &[u8]) {
+        self[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+}
+
+/// An image seed on disk with one case's mutations laid over it: only the
+/// bytes the case changed are held.
+struct Patched(Option<Overlay>);
+
+impl Patched {
+    fn over(seed: &Arc<dyn BlockRead>) -> Self {
+        Patched(Some(Overlay::new(Arc::clone(seed))))
+    }
+
+    fn image(&self) -> &Overlay {
+        self.0
+            .as_ref()
+            .expect("the overlay is only taken to patch it")
+    }
+
+    /// The mutated image as the reader opens it, read-only.
+    fn device(self) -> Arc<dyn BlockDevice> {
+        let image = self.0.expect("the overlay is only taken to patch it");
+        Arc::new(ReadOnly(Arc::new(image)))
+    }
+}
+
+impl Mutable for Patched {
+    fn len(&self) -> usize {
+        self.image().size_bytes() as usize
+    }
+
+    fn get(&self, at: usize, out: &mut [u8]) {
+        self.image()
+            .read_at(at as u64, out)
+            .expect("the seed image reads back");
+    }
+
+    fn set(&mut self, at: usize, bytes: &[u8]) {
+        let image = self
+            .0
+            .take()
+            .expect("the overlay is only taken to patch it");
+        self.0 = Some(image.patch(at as u64, bytes.to_vec()));
+    }
+}
+
+fn mutate(out: &mut impl Mutable, rng: &mut Rng) {
+    let len = out.len();
+    if len == 0 {
+        return;
+    }
+    let metadata_end = len.min(8192);
     let region = if rng.next() & 1 == 0 {
         metadata_end
     } else {
-        out.len()
+        len
     };
 
     match rng.below(5) {
         0 => {
             for _ in 0..=rng.below(8) {
                 let at = rng.below(region);
-                out[at] ^= 1u8 << rng.below(8);
+                let mut byte = [0u8];
+                out.get(at, &mut byte);
+                byte[0] ^= 1u8 << rng.below(8);
+                out.set(at, &byte);
             }
         }
         1 => {
             let at = rng.below(region);
-            let len = 1 + rng.below(16.min(out.len() - at));
+            let run = 1 + rng.below(16.min(len - at));
             let fill = if rng.next() & 1 == 0 { 0x00 } else { 0xff };
-            out[at..at + len].fill(fill);
+            out.set(at, &[fill; 16][..run]);
         }
         2 => {
             let width = [2usize, 4, 8][rng.below(3)];
-            if out.len() >= width {
+            if len >= width {
                 let at = rng.below(region.saturating_sub(width) + 1) & !(width - 1);
-                if at + width <= out.len() {
+                if at + width <= len {
                     let value: u64 = match rng.below(4) {
                         0 => 0,
                         1 => 1,
@@ -247,34 +368,37 @@ fn mutate(seed: &[u8], rng: &mut Rng) -> Vec<u8> {
                         _ => rng.next(),
                     };
                     // Little-endian: every multi-byte field in partition table is.
-                    out[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+                    out.set(at, &value.to_le_bytes()[..width]);
                 }
             }
         }
         3 => {
-            if out.len() >= 8 {
+            if len >= 8 {
                 let a = rng.below(region / 4) * 4;
                 let b = rng.below(region / 4) * 4;
-                if a + 4 <= out.len() && b + 4 <= out.len() {
-                    for i in 0..4 {
-                        out.swap(a + i, b + i);
-                    }
+                if a + 4 <= len && b + 4 <= len {
+                    let (mut x, mut y) = ([0u8; 4], [0u8; 4]);
+                    out.get(a, &mut x);
+                    out.get(b, &mut y);
+                    out.set(a, &y);
+                    out.set(b, &x);
                 }
             }
         }
         _ => {
-            if out.len() >= 4 {
+            if len >= 4 {
                 let at = rng.below(region / 4) * 4;
-                if at + 4 <= out.len() {
-                    let word = u32::from_le_bytes(out[at..at + 4].try_into().expect("4 bytes"));
+                if at + 4 <= len {
+                    let mut word = [0u8; 4];
+                    out.get(at, &mut word);
+                    let word = u32::from_le_bytes(word);
                     let delta = [1i64, -1, 2, -2, 255, -255][rng.below(6)];
                     let changed = (i64::from(word).wrapping_add(delta)) as u32;
-                    out[at..at + 4].copy_from_slice(&changed.to_le_bytes());
+                    out.set(at, &changed.to_le_bytes());
                 }
             }
         }
     }
-    out
 }
 
 /// The case in flight, readable even if the lock was poisoned by the
@@ -324,8 +448,10 @@ fn the_corpus_reads_back_what_qemu_img_wrote() {
         "the image corpus is empty; there is nothing to open"
     );
 
-    for (name, bytes) in images {
-        let dev: std::sync::Arc<dyn fs_core::BlockDevice> = std::sync::Arc::new(Bytes(bytes));
+    for (name, path) in images {
+        // The seed's own file, read-only: the reader is given the image where
+        // it is, as a caller's file would be.
+        let dev: Arc<dyn BlockDevice> = Arc::new(ReadOnly(image(&path)));
         let reader = img_vhdx::VhdxReader::open_on_device(dev)
             .unwrap_or_else(|e| panic!("{name}: an image qemu-img wrote would not open: {e}"));
 
@@ -377,14 +503,29 @@ fn deterministic_mutations_of_real_images_are_survived() {
     let worker_current = Arc::clone(&current);
     let worker = std::thread::spawn(move || {
         for target in targets() {
-            for (seed_name, bytes) in seeds(target.corpus) {
+            for (seed_name, path) in seeds(target.corpus) {
+                // A section is read once and copied per case; an image is
+                // opened once and patched per case.
+                let bytes = matches!(target.run, Run::Section(_)).then(|| section(&path));
+                let seed = matches!(target.run, Run::Image(_)).then(|| image(&path));
                 for start in 0..SEEDS {
                     let mut rng = Rng::new(start);
                     for case in 0..target.cases {
                         *worker_current.lock().expect("progress lock") =
                             format!("{} / {seed_name} / seed {start} / case {case}", target.name);
-                        let mutated = mutate(&bytes, &mut rng);
-                        (target.run)(&mutated);
+                        match (&target.run, &bytes, &seed) {
+                            (Run::Section(run), Some(bytes), _) => {
+                                let mut mutated = bytes.clone();
+                                mutate(&mut mutated, &mut rng);
+                                run(&mutated);
+                            }
+                            (Run::Image(run), _, Some(seed)) => {
+                                let mut mutated = Patched::over(seed);
+                                mutate(&mut mutated, &mut rng);
+                                run(mutated.device());
+                            }
+                            _ => unreachable!("each run has its seed"),
+                        }
                         worker_cases.fetch_add(1, Ordering::Relaxed);
                     }
                 }

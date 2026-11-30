@@ -170,6 +170,7 @@ impl BlockDevice for Overlay {
 mod tests {
     use super::*;
 
+    // in memory on purpose: a 12 KiB base modelling the overlay's pages, not an image.
     struct Bytes(Vec<u8>);
     impl BlockRead for Bytes {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {

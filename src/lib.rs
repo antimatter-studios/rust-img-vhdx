@@ -23,6 +23,31 @@ pub mod salvage;
 pub use error::{Error, Result};
 pub use reader::VhdxReader;
 
+/// The unit tests' volumes, on disk.
+///
+/// A test that applies a log or zeroes a range needs a device to do it to,
+/// and that device is a file (`fs_core::test_support::FileVolume`), never a
+/// `Vec` held for the length of the test and multiplied by every test
+/// libtest runs at once.
+#[cfg(test)]
+pub(crate) mod test_volume {
+    use fs_core::test_support::{FileVolume, CHUNK};
+
+    /// A new volume of `len` bytes, every one of them `fill`, written a
+    /// mebibyte at a time.
+    pub(crate) fn filled(tag: &str, len: u64, fill: u8) -> FileVolume {
+        let volume = FileVolume::new(tag, len);
+        let chunk = vec![fill; CHUNK];
+        let mut at = 0u64;
+        while at < len {
+            let n = CHUNK.min((len - at) as usize);
+            volume.write(at, &chunk[..n]);
+            at += n as u64;
+        }
+        volume
+    }
+}
+
 // DOES THIS BUILD ACTUALLY TRAP AN ARITHMETIC OVERFLOW?
 //
 // Inline in `lib.rs` rather than a module of its own, for the reason
