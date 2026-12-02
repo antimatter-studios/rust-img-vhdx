@@ -10,6 +10,9 @@
 
 #![allow(dead_code)] // not every consumer uses every helper
 
+#[allow(dead_code)]
+pub mod unsynced;
+
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
