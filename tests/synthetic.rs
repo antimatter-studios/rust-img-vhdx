@@ -101,7 +101,7 @@ fn rw_open_writes_into_allocated_block() {
     let block0 = pattern_block(1);
     build_big_vhdx(&path, &block0);
 
-    let r = VhdxReader::open_rw(&path).unwrap();
+    let r = common::unsynced::open_rw_unsynced(&path);
     assert!(r.is_writable());
 
     // Single-sector write into allocated block 0.
@@ -134,7 +134,7 @@ fn rw_open_writes_into_unallocated_block_allocates() {
     let block0 = pattern_block(2);
     build_big_vhdx(&path, &block0);
 
-    let r = VhdxReader::open_rw(&path).unwrap();
+    let r = common::unsynced::open_rw_unsynced(&path);
 
     // Block 1 (virtual offset 1 MiB) is unallocated. Writing into it
     // should trigger allocation, BAT update, and the read-back should
@@ -168,7 +168,7 @@ fn rw_open_multi_block_write_spans_allocated_and_unallocated() {
     let block0 = pattern_block(3);
     build_big_vhdx(&path, &block0);
 
-    let r = VhdxReader::open_rw(&path).unwrap();
+    let r = common::unsynced::open_rw_unsynced(&path);
 
     // Write 1.5 MiB starting 256 KiB inside block 0 (allocated) so it
     // straddles into block 1 (unallocated, must allocate).
@@ -346,7 +346,7 @@ fn write_to_a_partially_present_block_is_refused() {
             .unwrap();
     }
 
-    let r = VhdxReader::open_rw(&path).unwrap();
+    let r = common::unsynced::open_rw_unsynced(&path);
     let virt_off = BIG_BLOCK_SIZE as u64; // start of block 1
 
     let err = r
@@ -389,7 +389,7 @@ fn a_write_lands_at_its_in_block_offset_in_the_host_file() {
     const IN_BLOCK: u64 = 3 * 4096 + 512;
     let payload = [0x5Au8; 512];
 
-    let r = VhdxReader::open_rw(&path).unwrap();
+    let r = common::unsynced::open_rw_unsynced(&path);
     r.write_at(IN_BLOCK, &payload).unwrap();
     drop(r);
 
@@ -902,7 +902,7 @@ fn a_journalled_write_after_replay_rotates_off_the_header_replay_wrote() {
     build_big_vhdx(&path, &pattern_block(9));
     inject_dirty_log(&path, [0x77u8; 16]);
 
-    let r = VhdxReader::open_rw(&path).unwrap();
+    let r = common::unsynced::open_rw_unsynced(&path);
 
     // Replay ran: slot 1 now holds sequence 6 with the guid cleared,
     // and slot 2 still holds the sequence-5 header that names the chain.
@@ -945,7 +945,7 @@ fn a_journalled_write_after_replay_rotates_off_the_header_replay_wrote() {
 
 /// Counts the bytes written into the log region.
 struct CountsLogWrites {
-    inner: fs_core::FileDevice,
+    inner: common::unsynced::Unsynced,
     log_bytes: std::sync::atomic::AtomicU64,
 }
 
@@ -997,7 +997,7 @@ fn a_journalled_write_writes_its_entry_not_the_whole_log_region() {
     let path = tmp_path("log_write_cost");
     build_big_vhdx(&path, &pattern_block(8));
     let dev = std::sync::Arc::new(CountsLogWrites {
-        inner: fs_core::FileDevice::open_rw(&path).unwrap(),
+        inner: common::unsynced::Unsynced::open(path.as_ref()).unwrap(),
         log_bytes: std::sync::atomic::AtomicU64::new(0),
     });
     let w = VhdxReader::open_rw_on_device(dev.clone()).expect("open read-write");
@@ -1031,7 +1031,7 @@ fn a_journalled_write_writes_its_entry_not_the_whole_log_region() {
 /// A device that silently drops every write after the first `budget`, as
 /// power loss would.
 struct CutAfter {
-    inner: fs_core::FileDevice,
+    inner: common::unsynced::Unsynced,
     budget: usize,
     writes: std::sync::atomic::AtomicUsize,
 }
@@ -1114,7 +1114,7 @@ fn a_journalled_write_cut_anywhere_reopens_as_before_or_after() {
         build_big_vhdx(path, &pattern_block(9));
 
         let dev = std::sync::Arc::new(CutAfter {
-            inner: fs_core::FileDevice::open_rw(path).unwrap(),
+            inner: common::unsynced::Unsynced::open(path).unwrap(),
             budget: cut,
             writes: std::sync::atomic::AtomicUsize::new(0),
         });
@@ -1184,7 +1184,7 @@ fn an_allocation_leaves_the_file_long_enough_for_the_block_the_bat_names() {
     // Block 1 is unallocated in the fixture, so this write allocates it.
     let payload = [0x77u8; 8192];
     {
-        let r = VhdxReader::open_rw(&path).expect("open read-write");
+        let r = common::unsynced::open_rw_unsynced(&path);
         r.write_at(u64::from(BIG_BLOCK_SIZE), &payload)
             .expect("a write into an unallocated block allocates it");
         r.flush().unwrap();
@@ -1231,7 +1231,7 @@ fn an_allocation_leaves_the_file_long_enough_for_the_block_the_bat_names() {
 fn a_vhdx_does_not_offer_to_grow_the_disk_inside_it() {
     let path = tmp_path("vhdx_does_not_grow");
     build_big_vhdx(&path, &pattern_block(12));
-    let r = VhdxReader::open_rw(&path).expect("open read-write");
+    let r = common::unsynced::open_rw_unsynced(&path);
 
     assert!(
         !fs_core::BlockDevice::can_grow(&r),
