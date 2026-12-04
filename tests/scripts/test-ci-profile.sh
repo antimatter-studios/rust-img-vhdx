@@ -63,8 +63,11 @@ expect_red full true "not json" "unparseable needs fails"
 for j in cli standalone; do
   expect_red full false "$(needs success skipped | jq -c --arg j "$j" '.[$j].result = "skipped"')" "documentation-only full run refuses a skipped $j"
   expect_red quick false "$(needs success skipped | jq -c --arg j "$j" '.[$j].result = "skipped"')" "quick run refuses a skipped $j"
-  awk -v j="  $j:" '$0 == j {inside=1; next} /^  [a-z-]+:$/ {inside=0} inside && /^    if:/ {found=1} END {exit found}' .github/workflows/ci.yml \
-    && ok "$j carries no job-level if: in ci.yml" || fail "$j carries a job-level if:, so a documentation-only full run skips it"
+  # The draft guard is the one job-level if: allowed: it skips only a draft
+  # pull request's run, never a push, a merge group or a ready pull request.
+  awk -v j="  $j:" -v guard="    if: github.event_name != 'pull_request' || !github.event.pull_request.draft" \
+    '$0 == j {inside=1; next} /^  [a-z-]+:$/ {inside=0} inside && /^    if:/ && $0 != guard {found=1} END {exit found}' .github/workflows/ci.yml \
+    && ok "$j carries no job-level if: in ci.yml beyond the draft guard" || fail "$j carries a job-level if: beyond the draft guard, so a documentation-only full run skips it"
 done
 
 # The workflow uses both scripts, and ci-ok needs every job the verdict names.
