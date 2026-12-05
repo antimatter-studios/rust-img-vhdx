@@ -7,7 +7,7 @@
 //! byte past what fits. What the written bytes look like to another
 //! implementation is tests/cli/test-write.sh's question, against qemu-img.
 
-mod common;
+use crate::common;
 
 use std::io::Write;
 use std::path::Path;

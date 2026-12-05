@@ -586,11 +586,11 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: build the unit tier
-        run: cargo test --locked --lib --test ci_profile --test salvage --no-run
+        run: cargo test --locked --lib --test main --no-run
       - name: unit tests (debug)
         shell: bash
         run: |
-          bash ../rust-fs-core/scripts/tier.sh "unit (debug)" unit 440 30000 -- cargo test --locked --lib --test ci_profile --test salvage
+          bash ../rust-fs-core/scripts/tier.sh "unit (debug)" unit 440 30000 -- cargo test --locked --lib --test main -- --skip changelog:: --skip cli_read:: --skip cli_write:: --skip corruption:: --skip feature_gated_targets:: --skip fuzz_decoders:: --skip release_attestation:: --skip save_order:: --skip synthetic:: --skip every_test_file_is_compiled
           bash ../rust-fs-core/scripts/test-floor.sh unit 174
         env:
           EXPECT_OVERFLOW_CHECKS: "1"
