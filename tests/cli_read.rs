@@ -8,7 +8,7 @@
 //! crate's own replayable fixture is used, the one tests/synthetic.rs
 //! checks the in-place replay with.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::process::{Command, Output};

@@ -69,9 +69,7 @@ use shared::walk_device;
 
 // Seeds are read and patched where they are, by the one file of helpers
 // every suite uses.
-#[path = "common/on_disk.rs"]
-mod on_disk;
-use on_disk::{file_len, read_region, ReadOnly};
+use crate::common::on_disk::{file_len, read_region, ReadOnly};
 
 use fs_core::layers::conformance::salvage::Overlay;
 use fs_core::{BlockDevice, BlockRead};

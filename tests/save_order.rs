@@ -4,7 +4,7 @@
 //! These tests keep that order: leaving out, adding or moving a save changes it.
 //! They do not prove that the order is the right one, only that it has not changed.
 
-mod common;
+use crate::common;
 
 use common::{
     build_big_vhdx, inject_dirty_log, pattern_block, tmp_path, TempPath, BIG_BAT_OFFSET,

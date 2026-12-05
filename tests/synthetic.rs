@@ -5,7 +5,7 @@
 //! block; the "big" fixture adds a real (empty) log region, a 4-entry
 //! BAT, and tail slack for the writer to allocate fresh blocks.
 
-mod common;
+use crate::common;
 
 use std::io::{Read, Seek, SeekFrom, Write};
 

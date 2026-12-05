@@ -6,7 +6,7 @@
 //! `tests/common/mod.rs`; here we build a valid image and then surgically
 //! corrupt one structure to observe the reader's response.
 
-mod common;
+use crate::common;
 
 use std::io::{Seek, SeekFrom, Write};
 
