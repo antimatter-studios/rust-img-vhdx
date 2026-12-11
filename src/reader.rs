@@ -1614,8 +1614,7 @@ mod shared_helper_tests {
     fn write_zeros_covers_the_range_it_is_given() {
         // On disk, like every test's volume: two chunks and a little, so the
         // range crosses a chunk boundary.
-        let volume =
-            crate::test_volume::filled("vhdx-write-zeros", (ZERO_CHUNK * 2 + 64) as u64, 0xAA);
+        let volume = crate::test_volume::filled((ZERO_CHUNK * 2 + 64) as u64, 0xAA);
         let dev: Arc<dyn BlockDevice> = volume.device();
         // Dirty the range first so zeroing is observable.
         dev.write_at(0, &[0xFFu8; 128]).unwrap();

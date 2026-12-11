@@ -2,6 +2,7 @@ use crate::common;
 
 use std::sync::Arc;
 
+use crate::common::Scratch;
 use common::on_disk::{ReadOnly, CHUNK};
 use common::{
     encode_header, encode_metadata, encode_metadata_with_flags, encode_region_table, ONE_MIB,
@@ -10,7 +11,6 @@ use fs_core::layers::conformance::salvage::{
     run_sources, DamagedSource, Evidence, Overlay, SourceDriver,
 };
 use fs_core::layers::{DamageKind, Extent, SalvageError};
-use fs_core::test_support::FileVolume;
 use fs_core::BlockRead;
 use img_vhdx::header::{HEADER1_OFFSET, HEADER2_OFFSET};
 use img_vhdx::log::{encode_entry, PendingWrite, LOG_SECTOR_SIZE};
@@ -27,12 +27,12 @@ const DATA0: u64 = 4 * BLOCK;
 const DATA2: u64 = 5 * BLOCK;
 const FILE_SIZE: u64 = 6 * BLOCK;
 
-fn set_bat(image: &FileVolume, index: u64, raw: u64) {
+fn set_bat(image: &Scratch, index: u64, raw: u64) {
     image.write(BAT + index * 8, &raw.to_le_bytes());
 }
 
 /// Flip the lowest bit of the byte at `offset`, in place.
-fn flip(image: &FileVolume, offset: u64) {
+fn flip(image: &Scratch, offset: u64) {
     let byte = image.read(offset, 1)[0] ^ 1;
     image.write(offset, &[byte]);
 }
@@ -40,8 +40,8 @@ fn flip(image: &FileVolume, offset: u64) {
 /// The healthy image, on disk, in a new volume of `len` bytes: `FILE_SIZE`,
 /// or more for a test that adds to the image. Past `FILE_SIZE` it reads as
 /// zeros.
-fn healthy(len: u64) -> FileVolume {
-    let image = FileVolume::new("vhdx-salvage", len);
+fn healthy(len: u64) -> Scratch {
+    let image = Scratch::new(len);
     image.write(0, b"vhdxfile");
     for (offset, seq) in [(HEADER1_OFFSET, 2), (HEADER2_OFFSET, 1)] {
         image.write(offset, &encode_header(seq, [0; 16], BLOCK as u32, LOG));
@@ -75,7 +75,7 @@ impl View {
         }
     }
 
-    fn over(image: &FileVolume) -> Self {
+    fn over(image: &Scratch) -> Self {
         Self::of(image.read_only())
     }
 
@@ -119,7 +119,7 @@ impl BlockRead for View {
 }
 
 struct Vhdx {
-    healthy: FileVolume,
+    healthy: Scratch,
 }
 
 impl SourceDriver for Vhdx {
@@ -316,7 +316,7 @@ fn the_payload_after_a_chunk_skips_its_bitmap_slot() {
     assert_block(&disk, 4096, 0x31);
 }
 
-fn dirty(writes: &[PendingWrite], last: u64) -> FileVolume {
+fn dirty(writes: &[PendingWrite], last: u64) -> Scratch {
     let image = healthy(FILE_SIZE);
     let guid = [0x53; 16];
     image.write(HEADER2_OFFSET, &encode_header(3, guid, BLOCK as u32, LOG));

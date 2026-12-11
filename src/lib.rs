@@ -26,17 +26,59 @@ pub use reader::VhdxReader;
 /// The unit tests' volumes, on disk.
 ///
 /// A test that applies a log or zeroes a range needs a device to do it to,
-/// and that device is a file (`fs_core::test_support::FileVolume`), never a
+/// and that device is a file (`Scratch`, over
+/// `fs_core::test_support::FileVolume`), never a
 /// `Vec` held for the length of the test and multiplied by every test
 /// libtest runs at once.
 #[cfg(test)]
 pub(crate) mod test_volume {
-    use fs_core::test_support::{FileVolume, CHUNK};
+    use std::sync::Arc;
+
+    use fs_core::test_support::{FileVolume, ImageDevice};
+    use fs_core::{BlockDevice, FileDevice};
+
+    /// How much of a volume one fill writes at a time.
+    const CHUNK: usize = 1 << 20;
+
+    /// A test's disk image: a sparse file beside the test executable (a
+    /// disk-backed directory, never tmpfs), removed when the last handle on it
+    /// closes. rust-fs-core's `FileVolume` owns the file; this keeps the one
+    /// writer the fixtures write through.
+    pub(crate) struct Scratch {
+        volume: FileVolume,
+        writer: ImageDevice,
+    }
+
+    impl Scratch {
+        /// A zero-filled image of `len` bytes.
+        pub(crate) fn new(len: u64) -> Self {
+            let root = std::env::current_exe()
+                .expect("locate the test executable")
+                .parent()
+                .expect("the test executable has a parent directory")
+                .to_owned();
+            let volume = FileVolume::new_sparse(&root, len).expect("create the test image");
+            let writer = volume.open_device().expect("open the test image to write");
+            Self { volume, writer }
+        }
+
+        /// Writes `bytes` at `offset`.
+        pub(crate) fn write(&self, offset: u64, bytes: &[u8]) {
+            self.writer
+                .write_at(offset, bytes)
+                .expect("write the test image");
+        }
+
+        /// The image, read and written through a handle of its own.
+        pub(crate) fn device(&self) -> Arc<FileDevice> {
+            Arc::new(FileDevice::open_rw(self.volume.path()).expect("open the test image"))
+        }
+    }
 
     /// A new volume of `len` bytes, every one of them `fill`, written a
     /// mebibyte at a time.
-    pub(crate) fn filled(tag: &str, len: u64, fill: u8) -> FileVolume {
-        let volume = FileVolume::new(tag, len);
+    pub(crate) fn filled(len: u64, fill: u8) -> Scratch {
+        let volume = Scratch::new(len);
         let chunk = vec![fill; CHUNK];
         let mut at = 0u64;
         while at < len {
