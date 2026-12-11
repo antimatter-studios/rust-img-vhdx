@@ -996,12 +996,12 @@ mod tests {
     /// instead of being refused in a way that would let it pass.
     struct FixedFile {
         file: Arc<fs_core::FileDevice>,
-        _volume: fs_core::test_support::FileVolume,
+        _volume: crate::test_volume::Scratch,
     }
 
     impl FixedFile {
         fn filled(len: usize, fill: u8) -> Arc<dyn BlockDevice> {
-            let volume = crate::test_volume::filled("vhdx-log-fixed", len as u64, fill);
+            let volume = crate::test_volume::filled(len as u64, fill);
             Arc::new(FixedFile {
                 file: volume.device(),
                 _volume: volume,
@@ -1055,12 +1055,12 @@ mod tests {
     struct GrowableFile {
         file: Arc<fs_core::FileDevice>,
         extensions: std::sync::atomic::AtomicUsize,
-        _volume: fs_core::test_support::FileVolume,
+        _volume: crate::test_volume::Scratch,
     }
 
     impl GrowableFile {
         fn filled(len: usize, fill: u8) -> Arc<GrowableFile> {
-            let volume = crate::test_volume::filled("vhdx-log-growable", len as u64, fill);
+            let volume = crate::test_volume::filled(len as u64, fill);
             Arc::new(GrowableFile {
                 file: volume.device(),
                 extensions: std::sync::atomic::AtomicUsize::new(0),

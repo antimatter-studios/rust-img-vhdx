@@ -70,7 +70,7 @@ tempfile = { version = "3", optional = true }
 # held. Cargo.lock now names the one this repository was tested with. To
 # build against an unreleased core, override it locally with
 # `[patch.crates-io]` in an uncommitted .cargo/config.toml; see AGENTS.md.
-rust-fs-core = { version = "0.5.1", features = ["layers"] }
+rust-fs-core = { version = "0.5.2", features = ["layers"] }
 serde = { version = "1", features = ["derive"] }
 # The command-line tool's argument parser, behind the `cli` feature (see the
 # `rust-img-vhdx` target above). No derive: the builder API keeps the tool's
@@ -85,7 +85,7 @@ crc32c = "0.6"
 # 0.5.2 is the release that has it, with the salvage conformance set that
 # reads its images as sources (`run_sources`). The normal dependency above is
 # unchanged; cargo resolves the two to one core.
-rust-fs-core = { version = "0.5.1", features = ["layers", "test-support"] }
+rust-fs-core = { version = "0.5.2", features = ["layers", "test-support"] }
 # YAML parser for tests/ci_profile.rs, which reads .github/workflows/ci.yml
 # and refuses if the debug run that lets the PR gate see an arithmetic
 # overflow has been removed or disabled. It PARSES the file rather than
@@ -150,10 +150,6 @@ path = "tests/main.rs"
 [[test]]
 name = "header_names_the_built_library"
 path = "tests/header_names_the_built_library.rs"
-
-# TEMPORARY: remove when rust-fs-core 0.5.2 is published.
-[patch.crates-io]
-rust-fs-core = { git = "https://github.com/antimatter-studios/rust-fs-core", rev = "b81193d2ea2691f18f01ddec697466332493d03f" }
 
 # Keep test assertions and overflow checks, without per-executable debug info.
 [profile.test]
