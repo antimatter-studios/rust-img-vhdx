@@ -1,6 +1,6 @@
 [package]
 name = "rust-img-vhdx"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 # Every tests/*.rs is a module of tests/main.rs, one test program
 # (rust-fs-core#544), save the two [[test]] targets named below.

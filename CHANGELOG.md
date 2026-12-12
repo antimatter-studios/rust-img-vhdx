@@ -10,6 +10,22 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-12
+
+### Added
+
+- Rebuild damaged VHDX images as read-only virtual disks using surviving headers, region tables, BAT entries, and validated log writes. Reads that cross an unknown range return an error.
+
+### Changed
+
+- Builds against the published rust-fs-core 0.5.2 from crates.io instead of a git revision of it.
+
+- A pull request runs a quick CI profile (unit tests in a debug build, fmt, lint, script tests, semver, and the cli and standalone jobs, which still run on every event), and the merge queue, main and a manual dispatch run the full pipeline; ci-ok refuses a missing or invalid plan and any failed, cancelled, missing or unexpectedly skipped job.
+
+### Fixed
+
+- Piped writes are staged in a private temporary file before image writes begin. The command still refuses oversized input before it writes, and it streams the validated payload in fixed-size chunks. The staging volume needs free space for the pipe data.
+
 ## [0.6.1] — 2026-10-11
 
 ### Added
@@ -573,7 +589,8 @@ pull request; a release gathers them into a section here.
 
 - `am-fs-core` dependency moves to 0.2.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.5.0...v0.5.1
