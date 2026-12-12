@@ -36,6 +36,7 @@ States:
 | Partially present blocks (sector bitmaps) | Refused | 0.2.0 | | `synthetic.rs` |
 | Differencing images (a parent chain) | Refused at open | 0.4.0 | | `corruption.rs` |
 | Fuzzed region, metadata, BAT and log parsers | Supported | 0.4.0 | | `fuzz_decoders.rs` |
+| Salvage of a damaged image using surviving headers, region tables, BAT entries, and validated in-memory log replay | Supported | 0.7.0 (#181) | rust-fs-core#526 | `salvage.rs`, `qemu_validation.rs` |
 
 ## Writing
 
