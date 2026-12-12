@@ -47,7 +47,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: antimatter-studios/rust-fs-core
-          ref: b81193d2ea2691f18f01ddec697466332493d03f
+          ref: v0.5.2
           path: rust-fs-core
       - name: Classify the change
         id: c
@@ -124,7 +124,7 @@ jobs:
         #
         shell: bash
         run: |
-          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
+          git clone --depth 1 --branch v0.5.2 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -219,7 +219,7 @@ jobs:
         # the `test` job above for why it used to be two.
         shell: bash
         run: |
-          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
+          git clone --depth 1 --branch v0.5.2 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -268,7 +268,7 @@ jobs:
       # the docs step below was added. Same ref as every other job.
       - name: clone rust-fs-core sibling
         shell: bash
-        run: git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
+        run: git clone --depth 1 --branch v0.5.2 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -359,7 +359,7 @@ jobs:
         # the `test` job above for why it used to be two.
         shell: bash
         run: |
-          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
+          git clone --depth 1 --branch v0.5.2 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
       - name: install qemu-utils
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils
       - uses: dtolnay/rust-toolchain@stable
@@ -447,7 +447,7 @@ jobs:
         # the `test` job above for why it used to be two.
         shell: bash
         run: |
-          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
+          git clone --depth 1 --branch v0.5.2 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
       - name: install qemu-utils, jq and man
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils jq man-db
       - uses: dtolnay/rust-toolchain@stable
@@ -579,7 +579,7 @@ jobs:
       - name: clone rust-fs-core sibling
         shell: bash
         run: |
-          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
+          git clone --depth 1 --branch v0.5.2 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -624,7 +624,7 @@ jobs:
       - name: clone rust-fs-core sibling
         shell: bash
         run: |
-          git clone --branch v0.5.1 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core && git -C ../rust-fs-core checkout b81193d2ea2691f18f01ddec697466332493d03f
+          git clone --depth 1 --branch v0.5.2 https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
