@@ -10,6 +10,12 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-17
+
+### Changed
+
+- **Breaking:** Upgraded to rust-fs-core 0.7.1. Rust callers that pass block devices or use the salvage traits must use rust-fs-core 0.7. The VHDX C API uses core's device handles through its opt-in `ffi` feature.
+
 ## [0.7.0] — 2026-12-12
 
 ### Added
@@ -589,7 +595,8 @@ pull request; a release gathers them into a section here.
 
 - `am-fs-core` dependency moves to 0.2.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.5.1...v0.6.0
