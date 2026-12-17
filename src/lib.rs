@@ -9,6 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod bat;
+#[cfg(feature = "ffi")]
 pub mod capi;
 /// Little-endian field reads, shared by every parser here.
 mod endian;
