@@ -58,6 +58,11 @@ cli = ["dep:clap", "dep:tempfile", "rust-fs-core/cli"]
 # in a dedicated job. qemu-img is invoked as a subprocess only — never
 # linked, never bundled into our release artifacts.
 qemu-validation = []
+# The C ABI: src/capi.rs and rust-fs-core's `ffi` module beneath it. Off by
+# default, so a Rust crate depending on this one never compiles a second
+# copy of core's `#[no_mangle]` symbols (rust-fs-core#639, #641; #197).
+# `chore staticlib` and the test tiers ask for it by name.
+ffi = ["rust-fs-core/ffi"]
 
 [dependencies]
 # Private, automatically cleaned staging for pipe input to the CLI.
@@ -70,8 +75,9 @@ tempfile = { version = "3", optional = true }
 # held. Cargo.lock now names the one this repository was tested with. To
 # build against an unreleased core, override it locally with
 # `[patch.crates-io]` in an uncommitted .cargo/config.toml; see AGENTS.md.
-# The C API uses fs_core::ffi, which core 0.7 makes opt-in.
-rust-fs-core = { version = "0.7.1", features = ["layers", "ffi"] }
+# The C API uses fs_core::ffi, which core 0.7 makes opt-in. This crate's
+# own `ffi` feature turns it on, never this line (#197).
+rust-fs-core = { version = "0.7.1", features = ["layers"] }
 serde = { version = "1", features = ["derive"] }
 # The command-line tool's argument parser, behind the `cli` feature (see the
 # `rust-img-vhdx` target above). No derive: the builder API keeps the tool's
