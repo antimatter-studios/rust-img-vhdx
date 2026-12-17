@@ -4,7 +4,8 @@
 //! Implements [`fs_core::BlockRead`] and [`fs_core::BlockDevice`] so a
 //! `VhdxReader` plugs into the partition probe + filesystem driver
 //! stack — and can be exposed as a generic
-//! [`fs_core::ffi::FsCoreDevice`] handle through the C ABI.
+//! `fs_core::ffi::FsCoreDevice` handle through the C ABI the `ffi`
+//! feature builds.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
