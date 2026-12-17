@@ -21,6 +21,7 @@ mod cli_read;
 mod cli_write;
 mod corruption;
 mod feature_gated_targets;
+mod ffi_is_opt_in;
 mod fuzz_decoders;
 mod release_attestation;
 mod salvage;
