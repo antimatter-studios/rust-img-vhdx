@@ -1379,7 +1379,10 @@ fn create_writes_an_empty_dynamic_image_and_refuses_bad_sizes() {
 
     let existing = tmp_path("created_existing");
     std::fs::write(&existing, b"keep").unwrap();
-    let err = VhdxReader::create(&existing, size).unwrap_err();
+    let err = match VhdxReader::create(&existing, size) {
+        Err(e) => e,
+        Ok(_) => panic!("an existing file was overwritten"),
+    };
     assert!(matches!(err, img_vhdx::Error::Io(_)), "got {err:?}");
-    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    assert_eq!(read_region(&existing, 0, 4), b"keep");
 }

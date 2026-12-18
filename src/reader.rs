@@ -149,17 +149,6 @@ impl HeaderSlot {
     }
 }
 
-impl std::fmt::Debug for VhdxReader {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VhdxReader")
-            .field("virtual_size", &self.virtual_size)
-            .field("block_size", &self.block_size)
-            .field("sector_size", &self.sector_size)
-            .field("writable", &self.writable)
-            .finish_non_exhaustive()
-    }
-}
-
 /// Smallest payload block size the VHDX specification permits.
 /// The alignment and granularity the format gives every region,
 /// including the log.
