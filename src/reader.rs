@@ -1506,13 +1506,13 @@ fn create_seed() -> u64 {
 
 fn next_guid(state: &mut u64) -> [u8; 16] {
     let mut out = [0u8; 16];
-    for half in out.chunks_exact_mut(8) {
+    for i in 0..2 {
         *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = *state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^= z >> 31;
-        half.copy_from_slice(&z.to_le_bytes());
+        out[i * 8..i * 8 + 8].copy_from_slice(&z.to_le_bytes());
     }
     if out.iter().all(|&b| b == 0) {
         out[0] = 1;
