@@ -1368,7 +1368,10 @@ fn create_writes_an_empty_dynamic_image_and_refuses_bad_sizes() {
     ] {
         let p = tmp_path(&format!("created_bad_{name}"));
         assert!(
-            matches!(VhdxReader::create(&p, bad), Err(img_vhdx::Error::Corrupt(_))),
+            matches!(
+                VhdxReader::create(&p, bad),
+                Err(img_vhdx::Error::Corrupt(_))
+            ),
             "{bad} was accepted"
         );
         assert!(!p.exists(), "{bad} left a file behind");

@@ -773,7 +773,10 @@ fn qemu_validates_and_reads_the_image_our_creator_wrote() {
     }
 
     let reopened = VhdxReader::open(&vhdx).expect("our reader opens it");
-    assert_eq!(reopened.virtual_size(), info["virtual-size"].as_u64().unwrap());
+    assert_eq!(
+        reopened.virtual_size(),
+        info["virtual-size"].as_u64().unwrap()
+    );
     assert_eq!(
         reopened.block_size() as u64,
         info["cluster-size"].as_u64().unwrap()
