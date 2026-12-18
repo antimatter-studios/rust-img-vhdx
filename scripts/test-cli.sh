@@ -14,8 +14,9 @@
 #     program at our version. If one is shadowed -- another
 #     formula's img.vhdx, an older install of ours -- the tier fails
 #     with doctor's report: what wins, and the fix.
-#   - the oracle, qemu-img and qemu-io, must resolve: every image the suite
-#     reads is made by qemu-img, because this library has no creator.
+#   - the oracle, qemu-img and qemu-io, must resolve: the images the reader
+#     tests read are made by qemu-img, the independent oracle, not this
+#     library's own creator.
 # NOTHING SKIPS. A missing tool fails the tier naming what provides it; a
 # tier that tested someone else's img.vhdx and reported green would be
 # worse than no tier, and one that skipped the oracle would be a tier that
