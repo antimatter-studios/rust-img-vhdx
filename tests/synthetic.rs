@@ -1333,3 +1333,56 @@ fn a_dirty_log_whose_chain_cannot_be_assembled_is_refused_at_open() {
         "a read-only open was served the stale bytes"
     );
 }
+
+/// The library creator writes an empty dynamic image, returns a
+/// read-write handle, and refuses zero, misaligned and existing files.
+#[test]
+fn create_writes_an_empty_dynamic_image_and_refuses_bad_sizes() {
+    let path = tmp_path("created_library");
+    let size = 8 * ONE_MIB;
+    let r = VhdxReader::create(&path, size).expect("create the image");
+    assert!(r.is_writable());
+    assert_eq!(r.virtual_size(), size);
+    assert_eq!(r.block_size(), BLOCK_SIZE);
+    assert_eq!(r.sector_size(), SECTOR_SIZE);
+    assert_eq!(r.physical_sector_size(), Some(SECTOR_SIZE));
+    let mut got = vec![0xAAu8; 8192];
+    r.read_at(0, &mut got).unwrap();
+    assert!(got.iter().all(|&b| b == 0));
+    r.write_at(4096, b"created").unwrap();
+    let mut back = [0u8; 7];
+    r.read_at(4096, &mut back).unwrap();
+    assert_eq!(&back, b"created");
+    drop(r);
+
+    let reopened = VhdxReader::open(&path).expect("reopen");
+    let mut back = [0u8; 7];
+    reopened.read_at(4096, &mut back).unwrap();
+    assert_eq!(&back, b"created");
+    drop(reopened);
+
+    for (name, bad) in [
+        ("zero", 0u64),
+        ("odd", 1000u64),
+        ("sector-plus-one", 513u64),
+    ] {
+        let p = tmp_path(&format!("created_bad_{name}"));
+        assert!(
+            matches!(
+                VhdxReader::create(&p, bad),
+                Err(img_vhdx::Error::Corrupt(_))
+            ),
+            "{bad} was accepted"
+        );
+        assert!(!p.exists(), "{bad} left a file behind");
+    }
+
+    let existing = tmp_path("created_existing");
+    std::fs::write(&existing, b"keep").unwrap();
+    let err = match VhdxReader::create(&existing, size) {
+        Err(e) => e,
+        Ok(_) => panic!("an existing file was overwritten"),
+    };
+    assert!(matches!(err, img_vhdx::Error::Io(_)), "got {err:?}");
+    assert_eq!(read_region(&existing, 0, 4), b"keep");
+}

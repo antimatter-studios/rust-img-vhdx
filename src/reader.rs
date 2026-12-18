@@ -64,7 +64,8 @@ use crate::metadata::{
     item_ids, read_sector_size, read_virtual_disk_size, FileParameters, MetadataTable,
 };
 use crate::region_table::{
-    guids, RegionTable, REGION_TABLE1_OFFSET, REGION_TABLE2_OFFSET, REGION_TABLE_SIZE,
+    guids, RegionTable, REGION_TABLE1_OFFSET, REGION_TABLE2_OFFSET, REGION_TABLE_SIGNATURE,
+    REGION_TABLE_SIZE,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::path::Path;
@@ -309,6 +310,103 @@ impl VhdxReader {
         let p = path.as_ref();
         let dev = FileDevice::open_rw(p).map_err(fs_core_to_vhdx_error)?;
         Self::open_inner(Arc::new(dev), true, true)
+    }
+    /// Create a new, empty dynamic VHDX image at `path` for `virtual_size`
+    /// bytes, returning a read-write handle on it.
+    ///
+    /// The image has 1 MiB payload blocks, 512-byte logical sectors, a
+    /// 1 MiB log region, BAT entries NotPresent, the required metadata
+    /// items, and both valid header and region-table slots with CRC-32C.
+    /// A zero or non-sector-multiple virtual size is refused, and an
+    /// existing file is refused rather than clobbered.
+    pub fn create<P: AsRef<Path>>(path: P, virtual_size: u64) -> Result<Self> {
+        let path = path.as_ref();
+        if virtual_size == 0 {
+            return Err(Error::Corrupt("virtual disk size must be positive"));
+        }
+        if !virtual_size.is_multiple_of(u64::from(CREATE_SECTOR_SIZE)) {
+            return Err(Error::Corrupt(
+                "virtual disk size must be a multiple of 512 bytes",
+            ));
+        }
+        let metadata_offset = ONE_MIB;
+        let metadata_length = ONE_MIB;
+        let bat_offset = 2 * ONE_MIB;
+        let chunk_ratio = compute_chunk_ratio(MIN_BLOCK_SIZE, CREATE_SECTOR_SIZE);
+        let chunks = virtual_size.div_ceil(u64::from(MIN_BLOCK_SIZE) * chunk_ratio);
+        let bat_entries = chunks.checked_mul(chunk_ratio + 1).ok_or(Error::Corrupt(
+            "virtual disk size needs more BAT entries than a u64 counts",
+        ))?;
+        let bat_bytes = bat_entries
+            .checked_mul(BAT_ENTRY_BYTES)
+            .ok_or(Error::Corrupt(
+                "virtual disk size needs a BAT larger than a u64 counts",
+            ))?;
+        let bat_length = round_up_to_mib(bat_bytes.max(ONE_MIB))?;
+        let bat_length = u32::try_from(bat_length).map_err(|_| {
+            Error::Corrupt("the BAT region is larger than the region table can name")
+        })?;
+        let log_offset = bat_offset
+            .checked_add(u64::from(bat_length))
+            .ok_or(Error::Corrupt("the log region offset overflows"))?;
+        let log_length = ONE_MIB as u32;
+        let file_len = log_offset
+            .checked_add(u64::from(log_length))
+            .ok_or(Error::Corrupt("the image size overflows"))?;
+
+        let mut seed = create_seed();
+        let file_write_guid = next_guid(&mut seed);
+        let data_write_guid = next_guid(&mut seed);
+        let page_83_data = next_guid(&mut seed);
+        let header = |sequence_number| Header {
+            sequence_number,
+            file_write_guid,
+            data_write_guid,
+            log_guid: [0u8; 16],
+            log_version: LOG_VERSION_V0,
+            version: crate::header::HEADER_VERSION,
+            log_length,
+            log_offset,
+        };
+        let header1 = encode_header(&header(1));
+        let header2 = encode_header(&header(2));
+        let region_table = encode_region_table(
+            bat_offset,
+            bat_length,
+            metadata_offset,
+            metadata_length as u32,
+        );
+        let metadata = encode_metadata(virtual_size, page_83_data);
+
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(Error::Io)?;
+        let written = (|| -> Result<()> {
+            file.set_len(file_len).map_err(Error::Io)?;
+            write_at_file(&mut file, FILE_IDENTIFIER_OFFSET, FILE_IDENTIFIER_SIGNATURE)?;
+            write_at_file(&mut file, HEADER1_OFFSET, &header1)?;
+            write_at_file(&mut file, HEADER2_OFFSET, &header2)?;
+            write_at_file(&mut file, REGION_TABLE1_OFFSET, &region_table)?;
+            write_at_file(&mut file, REGION_TABLE2_OFFSET, &region_table)?;
+            write_at_file(&mut file, metadata_offset, &metadata)?;
+            std::io::Write::flush(&mut file).map_err(Error::Io)?;
+            Ok(())
+        })();
+        if let Err(e) = written {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+        drop(file);
+        match Self::open_rw(path) {
+            Ok(reader) => Ok(reader),
+            Err(e) => {
+                let _ = std::fs::remove_file(path);
+                Err(e)
+            }
+        }
     }
 
     /// Open read-only on top of an arbitrary `BlockDevice`.
@@ -1377,6 +1475,116 @@ fn bat_region_covers_the_disk(
 
 /// Bytes per BAT entry.
 const BAT_ENTRY_SIZE: u64 = 8;
+
+/// Logical sector size of an image the creator writes.
+const CREATE_SECTOR_SIZE: u32 = 512;
+
+/// Where the required metadata item data lives inside its 1 MiB region.
+const METADATA_ITEM_DATA_OFFSET: usize = 64 * 1024;
+
+fn round_up_to_mib(bytes: u64) -> Result<u64> {
+    bytes
+        .checked_add(ONE_MIB - 1)
+        .map(|v| v & !(ONE_MIB - 1))
+        .ok_or(Error::Corrupt("the image layout overflows"))
+}
+
+fn write_at_file(file: &mut std::fs::File, offset: u64, bytes: &[u8]) -> Result<()> {
+    std::io::Seek::seek(file, std::io::SeekFrom::Start(offset)).map_err(Error::Io)?;
+    std::io::Write::write_all(file, bytes).map_err(Error::Io)?;
+    Ok(())
+}
+
+fn create_seed() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos ^ (u64::from(std::process::id()) << 32)
+}
+
+fn next_guid(state: &mut u64) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for i in 0..2 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        out[i * 8..i * 8 + 8].copy_from_slice(&z.to_le_bytes());
+    }
+    if out.iter().all(|&b| b == 0) {
+        out[0] = 1;
+    }
+    out
+}
+
+fn encode_region_table(
+    bat_offset: u64,
+    bat_length: u32,
+    metadata_offset: u64,
+    metadata_length: u32,
+) -> Vec<u8> {
+    let mut table = vec![0u8; REGION_TABLE_SIZE];
+    table[0..4].copy_from_slice(REGION_TABLE_SIGNATURE);
+    table[8..12].copy_from_slice(&2u32.to_le_bytes());
+    for (i, (guid, offset, length)) in [
+        (guids::BAT, bat_offset, bat_length),
+        (guids::METADATA, metadata_offset, metadata_length),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 16 + i * 32;
+        table[at..at + 16].copy_from_slice(&guid);
+        table[at + 16..at + 24].copy_from_slice(&offset.to_le_bytes());
+        table[at + 24..at + 28].copy_from_slice(&length.to_le_bytes());
+        table[at + 28..at + 32].copy_from_slice(&0u32.to_le_bytes());
+    }
+    let crc = crate::region_table::compute_crc(&table)
+        .expect("the encoded region table is a full 64 KiB");
+    table[4..8].copy_from_slice(&crc.to_le_bytes());
+    table
+}
+
+fn encode_metadata(virtual_size: u64, page_83_data: [u8; 16]) -> Vec<u8> {
+    let mut region = vec![0u8; ONE_MIB as usize];
+    region[0..8].copy_from_slice(crate::metadata::METADATA_SIGNATURE);
+    region[10..12].copy_from_slice(&5u16.to_le_bytes());
+    let data = METADATA_ITEM_DATA_OFFSET;
+    let items = [
+        (item_ids::FILE_PARAMETERS, data as u32, 8u32, 0x4u32),
+        (item_ids::VIRTUAL_DISK_SIZE, data as u32 + 8, 8u32, 0x6u32),
+        (item_ids::PAGE_83_DATA, data as u32 + 16, 16u32, 0x6u32),
+        (
+            item_ids::LOGICAL_SECTOR_SIZE,
+            data as u32 + 32,
+            4u32,
+            0x6u32,
+        ),
+        (
+            item_ids::PHYSICAL_SECTOR_SIZE,
+            data as u32 + 36,
+            4u32,
+            0x6u32,
+        ),
+    ];
+    for (i, (item_id, offset, length, flags)) in items.into_iter().enumerate() {
+        let at = 32 + i * 32;
+        region[at..at + 16].copy_from_slice(&item_id);
+        region[at + 16..at + 20].copy_from_slice(&offset.to_le_bytes());
+        region[at + 20..at + 24].copy_from_slice(&length.to_le_bytes());
+        region[at + 24..at + 28].copy_from_slice(&flags.to_le_bytes());
+    }
+    region[data..data + 4].copy_from_slice(&MIN_BLOCK_SIZE.to_le_bytes());
+    region[data + 4..data + 8].copy_from_slice(&0u32.to_le_bytes());
+    region[data + 8..data + 16].copy_from_slice(&virtual_size.to_le_bytes());
+    region[data + 16..data + 32].copy_from_slice(&page_83_data);
+    region[data + 32..data + 36].copy_from_slice(&CREATE_SECTOR_SIZE.to_le_bytes());
+    region[data + 36..data + 40].copy_from_slice(&CREATE_SECTOR_SIZE.to_le_bytes());
+    region
+}
 
 /// Encode a `Header` into the 4 KiB on-disk representation with a
 /// fresh CRC-32C in the checksum field.

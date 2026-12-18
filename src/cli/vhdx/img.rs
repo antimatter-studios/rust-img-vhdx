@@ -127,11 +127,20 @@ fn command() -> Cmd {
         )
         .subcommand(
             Cmd::new("create")
-                .about("Create a new, empty image (not implemented)")
-                .arg(Arg::new("size").value_name("SIZE").required(true))
+                .about("Create a new, empty dynamic VHDX image")
+                .arg(
+                    Arg::new("size")
+                        .value_name("SIZE")
+                        .required(true)
+                        .value_parser(super::size::parse)
+                        .help("The virtual disk size: a positive multiple of 512 bytes"),
+                )
                 .after_help(
-                    "Examples:\n  img.vhdx new.vhdx create 64M\n\n\
-                     Answers `not implemented` (exit 3): the library has no image creator.",
+                    "Examples:\n  img.vhdx new.vhdx create 8M\n  \
+                     img.vhdx disk.vhdx create 1G\n\n\
+                     The size must be positive and a multiple of 512 bytes. An existing \
+                     file is refused rather than overwritten. The image is a dynamic VHDX \
+                     with 1 MiB blocks and a 1 MiB log region.",
                 ),
         )
         .subcommand(
@@ -204,9 +213,10 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
             *sub.get_one::<u64>("offset")
                 .expect("clap requires the offset"),
         ),
-        "create" => Err(CliError::not_implemented(
-            "create: this library has no VHDX image creator",
-        )),
+        "create" => create(
+            image,
+            *sub.get_one::<u64>("size").expect("clap requires the size"),
+        ),
         "set" => Err(CliError::not_implemented(
             "set: this library changes no VHDX metadata item",
         )),
@@ -269,6 +279,11 @@ fn file_header(image: &Path) -> Result<Option<Header>, CliError> {
         }
     }
     Ok(best)
+}
+
+fn create(image: &Path, size: u64) -> Result<Outcome, CliError> {
+    VhdxReader::create(image, size).map_err(|e| vhdx_error(image, e))?;
+    Ok(Outcome::done())
 }
 
 /// The envelope: the shared keys first, the format's own under `vhdx`.

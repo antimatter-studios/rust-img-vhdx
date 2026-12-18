@@ -1,6 +1,6 @@
 # tests/cli/images.sh -- the images the suite reads, every one made by the
-# oracle: this library has no creator, and an image of our own making would
-# check our reader against our writer's reading of the format.
+# oracle: an image of our own making would check our reader against our
+# writer's reading of the format, not against the independent tool.
 #
 # make_images builds, in the working directory, and lists in $IMAGES:
 #
