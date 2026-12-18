@@ -738,3 +738,45 @@ fn a_log_region_on_top_of_another_region_is_refused_like_qemu_refuses_it() {
         ),
     }
 }
+
+/// Our own creator writes a dynamic VHDX that qemu-img validates and
+/// reads as an empty disk of the requested virtual size.
+#[test]
+fn qemu_validates_and_reads_the_image_our_creator_wrote() {
+    let vhdx = tmp_path("created");
+    let raw = raw_path("created");
+    const SIZE: u64 = 8 * 1024 * 1024;
+
+    let r = VhdxReader::create(&vhdx, SIZE).expect("create the image");
+    assert!(r.is_writable(), "the creator returns a read-write handle");
+    assert_eq!(r.virtual_size(), SIZE);
+    assert_eq!(r.block_size(), 1024 * 1024);
+    assert_eq!(r.sector_size(), 512);
+    assert_eq!(r.physical_sector_size(), Some(512));
+    let mut zeros = vec![0xAAu8; 4096];
+    r.read_at(0, &mut zeros).unwrap();
+    assert!(zeros.iter().all(|&b| b == 0), "a new disk reads as zeros");
+    drop(r);
+
+    qemu_check(&vhdx);
+    let info = qemu_info_json(&vhdx);
+    assert_eq!(info["format"], "vhdx");
+    assert_eq!(info["virtual-size"].as_u64(), Some(SIZE));
+    assert_eq!(info["cluster-size"].as_u64(), Some(1024 * 1024));
+    assert_eq!(info["dirty-flag"].as_bool(), Some(false));
+
+    qemu_convert_vhdx_to_raw(&vhdx, &raw);
+    assert_eq!(on_disk::file_len(&raw), SIZE);
+    for at in (0..SIZE).step_by(1024 * 1024) {
+        let chunk = read_region(&raw, at, 1024 * 1024);
+        assert!(chunk.iter().all(|&b| b == 0), "nonzero byte at {at}");
+    }
+
+    let reopened = VhdxReader::open(&vhdx).expect("our reader opens it");
+    assert_eq!(reopened.virtual_size(), info["virtual-size"].as_u64().unwrap());
+    assert_eq!(
+        reopened.block_size() as u64,
+        info["cluster-size"].as_u64().unwrap()
+    );
+    assert_eq!(reopened.sector_size(), 512);
+}
