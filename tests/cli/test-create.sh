@@ -54,4 +54,9 @@ check "the zero size made no file" test ! -e zero.vhdx
 expect_error "create refuses a non-sector-multiple size" 1 img.vhdx odd.vhdx create 1000
 check "the misaligned size made no file" test ! -e odd.vhdx
 
+# The format's maximum virtual size is 64 TiB; qemu-img refuses anything
+# larger, and so does the creator rather than writing it.
+expect_error "create refuses a size above 64 TiB" 1 img.vhdx too-big.vhdx create 65T
+check "the size above 64 TiB made no file" test ! -e too-big.vhdx
+
 finish
