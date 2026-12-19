@@ -158,6 +158,12 @@ impl HeaderSlot {
 /// begin inside it.
 const ONE_MIB: u64 = 1024 * 1024;
 
+/// Largest virtual disk size the VHDX specification permits: 64 TiB.
+/// `qemu-img` refuses a larger one with "Image size too large; max of
+/// 64TB", and a creator writing one would produce an image that no
+/// conforming consumer accepts.
+const MAX_VIRTUAL_SIZE: u64 = 64 << 40;
+
 const MIN_BLOCK_SIZE: u32 = 1024 * 1024;
 
 /// Largest payload block size the VHDX specification permits.
@@ -317,8 +323,8 @@ impl VhdxReader {
     /// The image has 1 MiB payload blocks, 512-byte logical sectors, a
     /// 1 MiB log region, BAT entries NotPresent, the required metadata
     /// items, and both valid header and region-table slots with CRC-32C.
-    /// A zero or non-sector-multiple virtual size is refused, and an
-    /// existing file is refused rather than clobbered.
+    /// A zero, non-sector-multiple or above-64-TiB virtual size is
+    /// refused, and an existing file is refused rather than clobbered.
     pub fn create<P: AsRef<Path>>(path: P, virtual_size: u64) -> Result<Self> {
         let path = path.as_ref();
         if virtual_size == 0 {
@@ -327,6 +333,11 @@ impl VhdxReader {
         if !virtual_size.is_multiple_of(u64::from(CREATE_SECTOR_SIZE)) {
             return Err(Error::Corrupt(
                 "virtual disk size must be a multiple of 512 bytes",
+            ));
+        }
+        if virtual_size > MAX_VIRTUAL_SIZE {
+            return Err(Error::Corrupt(
+                "virtual disk size is larger than the 64 TiB VHDX maximum",
             ));
         }
         let metadata_offset = ONE_MIB;

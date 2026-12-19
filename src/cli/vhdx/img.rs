@@ -133,14 +133,14 @@ fn command() -> Cmd {
                         .value_name("SIZE")
                         .required(true)
                         .value_parser(super::size::parse)
-                        .help("The virtual disk size: a positive multiple of 512 bytes"),
+                        .help("The virtual disk size: a positive multiple of 512 bytes, at most 64 TiB"),
                 )
                 .after_help(
                     "Examples:\n  img.vhdx new.vhdx create 8M\n  \
                      img.vhdx disk.vhdx create 1G\n\n\
-                     The size must be positive and a multiple of 512 bytes. An existing \
-                     file is refused rather than overwritten. The image is a dynamic VHDX \
-                     with 1 MiB blocks and a 1 MiB log region.",
+                     The size must be positive, a multiple of 512 bytes and no larger \
+                     than 64 TiB. An existing file is refused rather than overwritten. \
+                     The image is a dynamic VHDX with 1 MiB blocks and a 1 MiB log region.",
                 ),
         )
         .subcommand(
