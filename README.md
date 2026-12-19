@@ -49,8 +49,8 @@ is replayed in memory, and `dirty` says there was one. `write` allocates
 blocks as it needs them, journalled through the image's log, and replays a
 log an earlier writer left before it writes. `create` writes a new, empty
 dynamic image in a 1 MiB-block VHDX for a positive sector-aligned size,
-refusing zero or misaligned sizes and existing files rather than clobbering
-them. `resize` and `set` exist and answer `not implemented`: the library has
+refusing zero or misaligned sizes, sizes above the 64 TiB maximum, and
+existing files rather than clobbering them. `resize` and `set` exist and answer `not implemented`: the library has
 no resize and changes no metadata item.
 
 `chore cli:install` also writes the man pages and the zsh, bash and fish

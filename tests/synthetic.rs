@@ -1386,3 +1386,18 @@ fn create_writes_an_empty_dynamic_image_and_refuses_bad_sizes() {
     assert!(matches!(err, img_vhdx::Error::Io(_)), "got {err:?}");
     assert_eq!(read_region(&existing, 0, 4), b"keep");
 }
+
+/// The creator refuses a sector-aligned virtual size above the format's
+/// 64 TiB maximum, rather than writing an image `qemu-img` refuses.
+#[test]
+fn create_refuses_a_virtual_size_above_64_tib() {
+    const MAX_VIRTUAL_SIZE: u64 = 64 * (1u64 << 40);
+    let size = MAX_VIRTUAL_SIZE + u64::from(SECTOR_SIZE);
+    let path = tmp_path("created_too_large");
+    let err = match VhdxReader::create(&path, size) {
+        Err(e) => e,
+        Ok(_) => panic!("{size} bytes was accepted"),
+    };
+    assert!(matches!(err, img_vhdx::Error::Corrupt(_)), "got {err:?}");
+    assert!(!path.exists(), "the refused create left a file behind");
+}
