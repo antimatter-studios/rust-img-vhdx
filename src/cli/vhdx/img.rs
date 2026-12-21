@@ -145,12 +145,17 @@ fn command() -> Cmd {
         )
         .subcommand(
             Cmd::new("set")
-                .about("Change a property (not implemented)")
+                .about("Change a mutable metadata item")
                 .arg(Arg::new("key").value_name("KEY").required(true))
                 .arg(Arg::new("value").value_name("VALUE").required(true))
                 .after_help(
-                    "Examples:\n  img.vhdx disk.vhdx set virtual_size 20G\n\n\
-                     Answers `not implemented` (exit 3): the library changes no metadata item.",
+                    "Examples:\n  img.vhdx disk.vhdx set virtual_size 20G\n  \
+                     img.vhdx disk.vhdx set vhdx.physical_sector_size 4096\n\n\
+                     Mutable keys are virtual_size and vhdx.physical_sector_size \
+                     (or physical_sector_size). virtual_size resizes through the \
+                     library, keeping the BAT and virtual-disk view consistent. \
+                     Unknown keys, malformed values and immutable items are refused \
+                     without changing the image.",
                 ),
         )
         .subcommand(
@@ -227,9 +232,12 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
             image,
             *sub.get_one::<u64>("size").expect("clap requires the size"),
         ),
-        "set" => Err(CliError::not_implemented(
-            "set: this library changes no VHDX metadata item",
-        )),
+        "set" => set(
+            image,
+            sub.get_one::<String>("key").expect("clap requires the key"),
+            sub.get_one::<String>("value")
+                .expect("clap requires the value"),
+        ),
         "resize" => resize(
             image,
             *sub.get_one::<u64>("size").expect("clap requires the size"),
@@ -300,6 +308,68 @@ fn create(image: &Path, size: u64) -> Result<Outcome, CliError> {
 fn resize(image: &Path, size: u64) -> Result<Outcome, CliError> {
     let reader = VhdxReader::open_rw(image).map_err(|e| vhdx_error(image, e))?;
     reader.resize(size).map_err(|e| vhdx_error(image, e))?;
+    Ok(Outcome::done())
+}
+
+/// Change one existing mutable metadata item, validating the key and
+/// value before the image is opened for writing so a refusal never
+/// replays a dirty log or touches the file.
+fn set(image: &Path, key: &str, value: &str) -> Result<Outcome, CliError> {
+    const MAX_VIRTUAL_SIZE: u64 = 64 << 40;
+    let canonical = match key {
+        "virtual_size" => "virtual_size",
+        "physical_sector_size" | "vhdx.physical_sector_size" => "physical_sector_size",
+        "block_size"
+        | "logical_sector_size"
+        | "vhdx.logical_sector_size"
+        | "format"
+        | "backing"
+        | "dirty"
+        | "vhdx.header_sequence"
+        | "vhdx.log_size" => {
+            return Err(CliError::failed(format!(
+                "{key}: this VHDX metadata item is immutable"
+            )));
+        }
+        _ => {
+            return Err(CliError::usage(format!(
+                "unknown key {key:?}; mutable keys are virtual_size and \
+                 vhdx.physical_sector_size"
+            )));
+        }
+    };
+    let parsed = super::size::parse(value).map_err(|e| CliError::usage(format!("{key}: {e}")))?;
+    match canonical {
+        "virtual_size" => {
+            if parsed == 0 {
+                return Err(CliError::failed(format!(
+                    "{key}: virtual disk size must be positive"
+                )));
+            }
+            if !parsed.is_multiple_of(512) {
+                return Err(CliError::failed(format!(
+                    "{key}: virtual disk size must be a multiple of 512 bytes"
+                )));
+            }
+            if parsed > MAX_VIRTUAL_SIZE {
+                return Err(CliError::failed(format!(
+                    "{key}: virtual disk size is larger than the 64 TiB VHDX maximum"
+                )));
+            }
+        }
+        "physical_sector_size" => {
+            if !matches!(parsed, 512 | 4096) {
+                return Err(CliError::failed(format!(
+                    "{key}: physical sector size must be 512 or 4096"
+                )));
+            }
+        }
+        _ => unreachable!("canonical names only the mutable keys"),
+    }
+    let reader = VhdxReader::open_rw(image).map_err(|e| vhdx_error(image, e))?;
+    reader
+        .set_metadata(canonical, parsed)
+        .map_err(|e| vhdx_error(image, e))?;
     Ok(Outcome::done())
 }
 

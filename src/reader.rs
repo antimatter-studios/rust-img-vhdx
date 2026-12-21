@@ -111,7 +111,10 @@ pub struct VhdxReader {
     sector_size: u32,
     /// The PhysicalSectorSize metadata item, when the file carries one.
     /// Reported, never enforced: nothing this reader does depends on it.
-    physical_sector_size: Option<u32>,
+    physical_sector_size: Mutex<Option<u32>>,
+    /// Where inside the metadata region the PhysicalSectorSize item's
+    /// data sits, when that item is present and readable.
+    physical_sector_size_item_off: Option<u64>,
     chunk_ratio: u64,
 
     /// Where the BAT region lives on disk.
@@ -663,6 +666,15 @@ impl VhdxReader {
         let physical_sector_size = metadata
             .item_data(&item_ids::PHYSICAL_SECTOR_SIZE)
             .and_then(|bytes| read_sector_size(bytes).ok());
+        let physical_sector_size_item_off = if physical_sector_size.is_some() {
+            metadata
+                .entries
+                .iter()
+                .find(|e| e.item_id == item_ids::PHYSICAL_SECTOR_SIZE)
+                .map(|e| u64::from(e.offset))
+        } else {
+            None
+        };
 
         if !file_params.block_size.is_power_of_two() {
             return Err(Error::Corrupt("block_size not a power of two"));
@@ -779,7 +791,8 @@ impl VhdxReader {
             virtual_size: AtomicU64::new(virtual_size),
             block_size: file_params.block_size,
             sector_size,
-            physical_sector_size,
+            physical_sector_size: Mutex::new(physical_sector_size),
+            physical_sector_size_item_off,
             chunk_ratio,
             bat_region_off: AtomicU64::new(bat_region.file_offset),
             bat_region_len: AtomicU64::new(u64::from(bat_region.length)),
@@ -808,7 +821,85 @@ impl VhdxReader {
     /// to hold a size). Informational: reads and writes go by
     /// [`sector_size`](Self::sector_size), the logical one.
     pub fn physical_sector_size(&self) -> Option<u32> {
-        self.physical_sector_size
+        *self.physical_sector_size.lock().unwrap()
+    }
+
+    /// The metadata keys [`set_metadata`](Self::set_metadata) can change.
+    ///
+    /// `virtual_size` goes through [`resize`](Self::resize); the physical
+    /// sector size updates the existing `PhysicalSectorSize` metadata item.
+    /// Every other item is immutable or derived, and is refused.
+    pub const MUTABLE_METADATA_KEYS: &'static [&'static str] = &[
+        "virtual_size",
+        "physical_sector_size",
+        "vhdx.physical_sector_size",
+    ];
+
+    /// Change one existing mutable metadata item to `value`.
+    ///
+    /// `virtual_size` delegates to [`resize`](Self::resize), so the BAT and
+    /// the virtual-disk view stay consistent and invalid sizes are refused
+    /// before anything is written. `physical_sector_size` or
+    /// `vhdx.physical_sector_size` updates the existing
+    /// `PhysicalSectorSize` item, journalled through the log and followed
+    /// by a header rotation.
+    ///
+    /// An unknown key, an immutable item, a bad value, a missing
+    /// `PhysicalSectorSize` item or a read-only handle is refused before
+    /// the image is changed. A key naming an immutable item is refused
+    /// even when `value` equals its current value.
+    pub fn set_metadata(&self, key: &str, value: u64) -> Result<()> {
+        match key {
+            "virtual_size" => self.set_virtual_size(value),
+            "physical_sector_size" | "vhdx.physical_sector_size" => {
+                let value = u32::try_from(value)
+                    .map_err(|_| Error::Corrupt("physical sector size must be 512 or 4096"))?;
+                self.set_physical_sector_size(value)
+            }
+            "block_size"
+            | "logical_sector_size"
+            | "vhdx.logical_sector_size"
+            | "format"
+            | "backing"
+            | "dirty"
+            | "vhdx.header_sequence"
+            | "vhdx.log_size" => Err(Error::Corrupt("this VHDX metadata item is immutable")),
+            _ => Err(Error::Corrupt("unknown VHDX metadata item")),
+        }
+    }
+
+    /// Alias for [`set_metadata`](Self::set_metadata).
+    pub fn set_metadata_item(&self, key: &str, value: u64) -> Result<()> {
+        self.set_metadata(key, value)
+    }
+
+    /// Alias for setting `virtual_size` through [`resize`](Self::resize).
+    pub fn set_virtual_size(&self, new_virtual_size: u64) -> Result<()> {
+        self.resize(new_virtual_size)
+    }
+
+    /// Update the existing `PhysicalSectorSize` metadata item to `value`.
+    ///
+    /// Refused unless the handle is writable, `value` is 512 or 4096, and
+    /// the file carries a readable `PhysicalSectorSize` item. The item's
+    /// sector is journalled through the log, published in place, and the
+    /// header rotates with the log left clean.
+    pub fn set_physical_sector_size(&self, value: u32) -> Result<()> {
+        if !self.writable {
+            return Err(Error::ReadOnly);
+        }
+        if !matches!(value, 512 | 4096) {
+            return Err(Error::Corrupt("physical sector size must be 512 or 4096"));
+        }
+        let Some(item_off) = self.physical_sector_size_item_off else {
+            return Err(Error::Corrupt("PhysicalSectorSize metadata item missing"));
+        };
+        if self.physical_sector_size() == Some(value) {
+            return Ok(());
+        }
+        self.journal_and_write_bytes(self.metadata_region_off + item_off, &value.to_le_bytes())?;
+        *self.physical_sector_size.lock().unwrap() = Some(value);
+        self.finish_resize_header()
     }
 
     /// Resize the virtual disk to `new_virtual_size` bytes, growing or
