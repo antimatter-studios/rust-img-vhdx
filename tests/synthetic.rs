@@ -1401,3 +1401,186 @@ fn create_refuses_a_virtual_size_above_64_tib() {
     assert!(matches!(err, img_vhdx::Error::Corrupt(_)), "got {err:?}");
     assert!(!path.exists(), "the refused create left a file behind");
 }
+
+/// Growing an image extends the virtual size, keeps every existing byte
+/// unchanged, and makes the new tail read as zeros that can be written.
+#[test]
+fn resize_grows_an_image_and_leaves_existing_bytes_unchanged() {
+    let path = tmp_path("resize_grow");
+    let size = 8 * ONE_MIB;
+    let r = VhdxReader::create(&path, size).expect("create the image");
+    let payload = [0xA5u8; 4096];
+    r.write_at(size - 4096, &payload).unwrap();
+    let new_size = 16 * ONE_MIB;
+    r.resize(new_size).expect("grow the image");
+    assert_eq!(r.virtual_size(), new_size);
+
+    let mut back = [0u8; 4096];
+    r.read_at(size - 4096, &mut back).unwrap();
+    assert_eq!(back, payload, "the old last sector changed");
+
+    let mut tail = vec![0xFFu8; 8192];
+    r.read_at(size, &mut tail).unwrap();
+    assert!(
+        tail.iter().all(|&b| b == 0),
+        "the new tail did not read as zeros"
+    );
+
+    let written = [0x5Cu8; 512];
+    let tail_at = new_size - 512;
+    r.write_at(tail_at, &written).unwrap();
+    let mut back = [0u8; 512];
+    r.read_at(tail_at, &mut back).unwrap();
+    assert_eq!(
+        back, written,
+        "a write into the new tail did not round trip"
+    );
+
+    drop(r);
+    let reopened = VhdxReader::open(&path).expect("reopen the image");
+    assert_eq!(reopened.virtual_size(), new_size);
+    let mut back = [0u8; 4096];
+    reopened.read_at(size - 4096, &mut back).unwrap();
+    assert_eq!(back, payload, "the old bytes changed after reopen");
+    let mut back = [0u8; 512];
+    reopened.read_at(tail_at, &mut back).unwrap();
+    assert_eq!(back, written, "the new tail write was lost");
+}
+
+/// A growth beyond the existing BAT region puts a new BAT at the tail,
+/// updates both region-table copies, and keeps the disk readable.
+#[test]
+fn resize_relocates_the_bat_when_the_new_disk_needs_more_entries() {
+    let path = tmp_path("resize_relocate");
+    const NEW_SIZE: u64 = 128 * (1u64 << 30);
+    let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
+    let payload = [0x3Cu8; 4096];
+    r.write_at(4096, &payload).unwrap();
+    r.resize(NEW_SIZE).expect("grow past the BAT region");
+    assert_eq!(r.virtual_size(), NEW_SIZE);
+    let mut back = [0u8; 4096];
+    r.read_at(4096, &mut back).unwrap();
+    assert_eq!(back, payload);
+    let mut tail = vec![0xFFu8; 4096];
+    r.read_at(NEW_SIZE - 4096, &mut tail).unwrap();
+    assert!(tail.iter().all(|&b| b == 0));
+    let last = [0x7Eu8; 512];
+    r.write_at(NEW_SIZE - 512, &last).unwrap();
+    let mut back = [0u8; 512];
+    r.read_at(NEW_SIZE - 512, &mut back).unwrap();
+    assert_eq!(back, last);
+    drop(r);
+
+    let reopened = VhdxReader::open(&path).expect("reopen the relocated image");
+    assert_eq!(reopened.virtual_size(), NEW_SIZE);
+    let mut back = [0u8; 4096];
+    reopened.read_at(4096, &mut back).unwrap();
+    assert_eq!(back, payload);
+    let mut back = [0u8; 512];
+    reopened.read_at(NEW_SIZE - 512, &mut back).unwrap();
+    assert_eq!(back, last);
+}
+
+/// Shrinking an image whose tail is unallocated lowers the virtual size,
+/// keeps the remaining bytes, and refuses access past the new end.
+#[test]
+fn resize_shrinks_an_image_whose_tail_is_unallocated() {
+    let path = tmp_path("resize_shrink");
+    let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
+    let payload = [0x96u8; 4096];
+    r.write_at(4096, &payload).unwrap();
+    r.resize(4 * ONE_MIB).expect("shrink the image");
+    assert_eq!(r.virtual_size(), 4 * ONE_MIB);
+    let mut back = [0u8; 4096];
+    r.read_at(4096, &mut back).unwrap();
+    assert_eq!(back, payload);
+
+    let mut past = [0u8; 512];
+    assert!(matches!(
+        r.read_at(4 * ONE_MIB, &mut past),
+        Err(img_vhdx::Error::OutOfBounds { .. })
+    ));
+    assert!(r.write_at(4 * ONE_MIB, b"x").is_err());
+
+    drop(r);
+    let reopened = VhdxReader::open(&path).expect("reopen the image");
+    assert_eq!(reopened.virtual_size(), 4 * ONE_MIB);
+    let mut back = [0u8; 4096];
+    reopened.read_at(4096, &mut back).unwrap();
+    assert_eq!(back, payload);
+}
+
+/// A shrink that would cut off allocated data is refused and leaves the
+/// image byte-for-byte unchanged.
+#[test]
+fn resize_refuses_to_cut_off_allocated_data_and_leaves_the_image_unchanged() {
+    let path = tmp_path("resize_shrink_allocated");
+    let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
+    r.write_at(5 * ONE_MIB, b"allocated tail").unwrap();
+    drop(r);
+    let r = VhdxReader::open_rw(&path).expect("open rw");
+    let before = snapshot(&path);
+    let err = match r.resize(4 * ONE_MIB) {
+        Err(e) => e,
+        Ok(()) => panic!("shrink cut off allocated data"),
+    };
+    assert!(matches!(err, img_vhdx::Error::Corrupt(_)), "got {err:?}");
+    drop(r);
+    assert!(
+        same_bytes(&path, &before),
+        "the refused shrink changed the image"
+    );
+}
+
+/// Invalid sizes and a read-only handle are refused before changing the
+/// image.
+#[test]
+fn resize_refuses_bad_sizes_and_read_only_without_touching_the_image() {
+    const MAX_VIRTUAL_SIZE: u64 = 64 * (1u64 << 40);
+    let path = tmp_path("resize_refused");
+    let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
+    drop(r);
+    let before = snapshot(&path);
+    let r = VhdxReader::open_rw(&path).expect("open rw");
+    for bad in [0u64, 1000u64, 513u64, MAX_VIRTUAL_SIZE + 512] {
+        match r.resize(bad) {
+            Err(img_vhdx::Error::Corrupt(_)) => {}
+            other => panic!("{bad} was not refused as corrupt: {other:?}"),
+        }
+        assert!(
+            same_bytes(&path, &before),
+            "{bad} changed the image before refusing"
+        );
+    }
+    drop(r);
+    let ro = VhdxReader::open(&path).expect("open read-only");
+    assert!(!ro.is_writable());
+    assert!(matches!(
+        ro.resize(16 * ONE_MIB),
+        Err(img_vhdx::Error::ReadOnly)
+    ));
+    assert!(same_bytes(&path, &before));
+}
+
+/// Resizing an image with a dirty log replays the log first, so the
+/// pending write is present and the resize succeeds on the clean image.
+#[test]
+fn resize_replays_a_dirty_log_before_growing() {
+    let path = tmp_path("resize_dirty_log");
+    let block0 = pattern_block(6);
+    build_big_vhdx(&path, &block0);
+    inject_dirty_log(&path, [0x77u8; 16]);
+    let r = common::unsynced::open_rw_unsynced(&path);
+    let new_size = BIG_VIRTUAL_DISK_SIZE + 4 * ONE_MIB;
+    r.resize(new_size).expect("resize after replay");
+    assert_eq!(r.virtual_size(), new_size);
+    let mut replayed = vec![0u8; 4096];
+    r.read_at(8192, &mut replayed).unwrap();
+    assert!(
+        replayed.iter().all(|&b| b == 0xEE),
+        "dirty log write was lost"
+    );
+    drop(r);
+    let reopened = VhdxReader::open(&path).expect("reopen");
+    assert_eq!(reopened.virtual_size(), new_size);
+}
