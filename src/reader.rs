@@ -69,6 +69,7 @@ use crate::region_table::{
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const FILE_IDENTIFIER_OFFSET: u64 = 0;
@@ -105,7 +106,7 @@ pub struct VhdxReader {
     /// rotation.
     active_header_slot: Mutex<HeaderSlot>,
 
-    virtual_size: u64,
+    virtual_size: AtomicU64,
     block_size: u32,
     sector_size: u32,
     /// The PhysicalSectorSize metadata item, when the file carries one.
@@ -120,7 +121,17 @@ pub struct VhdxReader {
     /// [`bat_region_covers_the_disk`] — and once the BAT has been read
     /// the in-memory table's own length is what every later question
     /// is about. Storing it was what left it annotated as dead.
-    bat_region_off: u64,
+    bat_region_off: AtomicU64,
+    /// The BAT region's declared length, in bytes.
+    bat_region_len: AtomicU64,
+    /// Where the metadata region lives on disk, and where inside it the
+    /// VirtualDiskSize item's data sits.
+    metadata_region_off: u64,
+    virtual_size_item_off: u64,
+    /// The region table as parsed (re-read after log replay), kept so a
+    /// relocated BAT region can be recorded without dropping any
+    /// unrelated entry.
+    region_table: Mutex<RegionTable>,
 
     /// In-memory BAT — cached at open. Mutex-wrapped so writers can
     /// publish allocations atomically.
@@ -634,6 +645,12 @@ impl VhdxReader {
             .ok_or(Error::BadMetadata("FileParameters item missing"))?;
         let file_params = FileParameters::parse(file_params_bytes)?;
 
+        let virtual_size_item_off = metadata
+            .entries
+            .iter()
+            .find(|e| e.item_id == item_ids::VIRTUAL_DISK_SIZE)
+            .map(|e| u64::from(e.offset))
+            .ok_or(Error::BadMetadata("VirtualDiskSize item missing"))?;
         let virtual_size_bytes = metadata
             .item_data(&item_ids::VIRTUAL_DISK_SIZE)
             .ok_or(Error::BadMetadata("VirtualDiskSize item missing"))?;
@@ -759,19 +776,23 @@ impl VhdxReader {
             dev_size: Mutex::new(dev_size),
             header: Mutex::new(header),
             active_header_slot: Mutex::new(active_slot),
-            virtual_size,
+            virtual_size: AtomicU64::new(virtual_size),
             block_size: file_params.block_size,
             sector_size,
             physical_sector_size,
             chunk_ratio,
-            bat_region_off: bat_region.file_offset,
+            bat_region_off: AtomicU64::new(bat_region.file_offset),
+            bat_region_len: AtomicU64::new(u64::from(bat_region.length)),
+            metadata_region_off: metadata_entry.file_offset,
+            virtual_size_item_off,
+            region_table: Mutex::new(region_table),
             bat: Mutex::new(bat),
             writable,
         })
     }
 
     pub fn virtual_size(&self) -> u64 {
-        self.virtual_size
+        self.virtual_size.load(Ordering::Acquire)
     }
 
     pub fn block_size(&self) -> u32 {
@@ -788,6 +809,207 @@ impl VhdxReader {
     /// [`sector_size`](Self::sector_size), the logical one.
     pub fn physical_sector_size(&self) -> Option<u32> {
         self.physical_sector_size
+    }
+
+    /// Resize the virtual disk to `new_virtual_size` bytes, growing or
+    /// shrinking it, and return once the new geometry is durable.
+    ///
+    /// The size must be positive, a multiple of 512 bytes and no larger
+    /// than the format's 64 TiB maximum. Any refusal happens before a
+    /// byte of the image is changed.
+    ///
+    /// Growing extends the BAT with NotPresent entries, so the new tail
+    /// reads as zeros until written, and moves the BAT to the file's tail
+    /// when the existing BAT region is too short for the new disk. All
+    /// existing guest bytes are left untouched.
+    ///
+    /// Shrinking is refused when an allocated or partially present
+    /// block would be cut off, so no data is ever discarded. When only
+    /// unallocated entries lie past the new size those BAT entries are
+    /// cleared to NotPresent and the new tail is no longer addressable.
+    ///
+    /// The VirtualDiskSize metadata item is updated, the metadata sector
+    /// is journalled through the log when the log can hold an entry, and
+    /// the header is rotated with fresh write GUIDs and a clean log on
+    /// return.
+    pub fn resize(&self, new_virtual_size: u64) -> Result<()> {
+        if !self.writable {
+            return Err(Error::ReadOnly);
+        }
+        if new_virtual_size == 0 {
+            return Err(Error::Corrupt("virtual disk size must be positive"));
+        }
+        if !new_virtual_size.is_multiple_of(u64::from(CREATE_SECTOR_SIZE)) {
+            return Err(Error::Corrupt(
+                "virtual disk size must be a multiple of 512 bytes",
+            ));
+        }
+        if new_virtual_size > MAX_VIRTUAL_SIZE {
+            return Err(Error::Corrupt(
+                "virtual disk size is larger than the 64 TiB VHDX maximum",
+            ));
+        }
+        let old_virtual_size = self.virtual_size();
+        if new_virtual_size == old_virtual_size {
+            return Ok(());
+        }
+
+        let block_size = u64::from(self.block_size);
+        let new_required =
+            required_bat_entries(new_virtual_size, self.block_size, self.chunk_ratio)?;
+        let new_required_usize = usize::try_from(new_required)
+            .map_err(|_| Error::Corrupt("the BAT is larger than this platform can hold"))?;
+        let new_bat_bytes = new_required
+            .checked_mul(BAT_ENTRY_SIZE)
+            .ok_or(Error::Corrupt(
+                "virtual disk size needs a BAT larger than a u64 counts",
+            ))?;
+
+        let mut bat = self.bat.lock().unwrap();
+        if new_virtual_size < old_virtual_size {
+            let old_blocks = old_virtual_size.div_ceil(block_size);
+            let new_blocks = new_virtual_size.div_ceil(block_size);
+            for block in new_blocks..old_blocks {
+                let idx = usize::try_from(data_bat_index(block, self.chunk_ratio))
+                    .map_err(|_| Error::Corrupt("BAT index out of range"))?;
+                if let Some(entry) = bat.get(idx) {
+                    if !entry.state.zero_fill() {
+                        return Err(Error::Corrupt(
+                            "shrinking would discard allocated data past the new virtual size",
+                        ));
+                    }
+                }
+            }
+        }
+
+        let old_bat_entries = bat.len() as u64;
+        let old_region_len = self.bat_region_len.load(Ordering::Acquire);
+        if new_bat_bytes > old_region_len {
+            let new_region_len64 = round_up_to_mib(new_bat_bytes.max(ONE_MIB))?;
+            let new_region_len = u32::try_from(new_region_len64).map_err(|_| {
+                Error::Corrupt("the BAT region is larger than the region table can name")
+            })?;
+            let old_region_off = self.bat_region_off.load(Ordering::Acquire);
+
+            // Place the new BAT at a fresh, 1 MiB-aligned tail so the
+            // old BAT and every allocated block stay where they are.
+            let mut sz = self.dev_size.lock().unwrap();
+            let new_region_off = round_up_to_mib(*sz)?;
+            let new_dev_size = new_region_off
+                .checked_add(new_region_len64)
+                .ok_or(Error::Corrupt("the image size overflows"))?;
+            self.dev
+                .set_len(new_dev_size)
+                .map_err(fs_core_to_vhdx_error)?;
+            *sz = new_dev_size;
+            drop(sz);
+
+            write_zeros(&self.dev, new_region_off, new_region_len64)
+                .map_err(fs_core_to_vhdx_error)?;
+            if old_bat_entries > 0 {
+                let mut old_bytes = vec![0u8; (old_bat_entries as usize) * 8];
+                self.dev_read(old_region_off, &mut old_bytes)?;
+                self.dev_write(new_region_off, &old_bytes)?;
+            }
+            self.dev_flush()?;
+
+            let encoded = {
+                let mut table = self.region_table.lock().unwrap();
+                let bat_entry = table
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.guid == guids::BAT)
+                    .ok_or(Error::Corrupt("BAT region missing"))?;
+                bat_entry.file_offset = new_region_off;
+                bat_entry.length = new_region_len;
+                encode_region_table_entries(&table.entries)
+            };
+            self.dev_write(REGION_TABLE1_OFFSET, &encoded)?;
+            self.dev_write(REGION_TABLE2_OFFSET, &encoded)?;
+            self.dev_flush()?;
+
+            self.bat_region_off.store(new_region_off, Ordering::Release);
+            self.bat_region_len
+                .store(u64::from(new_region_len), Ordering::Release);
+            if new_required_usize > bat.len() {
+                bat.resize(new_required_usize, BatEntry::from_u64(0));
+            }
+        } else if new_required_usize > bat.len() {
+            let extra = new_required_usize - bat.len();
+            let zeros = vec![0u8; extra * 8];
+            let off =
+                self.bat_region_off.load(Ordering::Acquire) + (bat.len() as u64) * BAT_ENTRY_BYTES;
+            self.dev_write(off, &zeros)?;
+            self.dev_flush()?;
+            bat.resize(new_required_usize, BatEntry::from_u64(0));
+        } else if new_required_usize < bat.len() {
+            let drop_entries = bat.len() - new_required_usize;
+            let zeros = vec![0u8; drop_entries * 8];
+            let off = self.bat_region_off.load(Ordering::Acquire)
+                + (new_required_usize as u64) * BAT_ENTRY_BYTES;
+            self.dev_write(off, &zeros)?;
+            self.dev_flush()?;
+            bat.truncate(new_required_usize);
+        }
+        drop(bat);
+
+        self.journal_and_write_bytes(
+            self.metadata_region_off + self.virtual_size_item_off,
+            &new_virtual_size.to_le_bytes(),
+        )?;
+        self.virtual_size.store(new_virtual_size, Ordering::Release);
+        self.finish_resize_header()
+    }
+
+    /// Write `bytes` at an absolute file offset, journalling each sector
+    /// it touches through the log before publishing it in place.
+    fn journal_and_write_bytes(&self, abs_off: u64, bytes: &[u8]) -> Result<()> {
+        let mut done = 0usize;
+        let mut at = abs_off;
+        while done < bytes.len() {
+            let sector_off = at & !((LOG_SECTOR_SIZE as u64) - 1);
+            let in_sector = (at - sector_off) as usize;
+            let take = (bytes.len() - done).min(LOG_SECTOR_SIZE - in_sector);
+            let mut sector = vec![0u8; LOG_SECTOR_SIZE];
+            self.dev_read(sector_off, &mut sector)?;
+            sector[in_sector..in_sector + take].copy_from_slice(&bytes[done..done + take]);
+            self.journal_sector_write(sector_off, &sector)?;
+            self.dev_write(sector_off, &sector)?;
+            self.dev_flush()?;
+            done += take;
+            at += take as u64;
+        }
+        Ok(())
+    }
+
+    /// Rotate the header after a resize and leave the log clean: if the
+    /// metadata write journalled an entry, erase the region and rewrite
+    /// the header in the other slot with `log_guid` cleared; otherwise
+    /// bump the sequence number and stir the write GUIDs into the other
+    /// slot.
+    fn finish_resize_header(&self) -> Result<()> {
+        let mut header = self.header.lock().unwrap();
+        let mut active_slot = self.active_header_slot.lock().unwrap();
+        if !is_zero_guid(&header.log_guid) && header.log_length > 0 {
+            zero_log_region(&self.dev, header.log_offset, header.log_length)?;
+            let (new_header, next_slot) =
+                rewrite_header_clear_log(&self.dev, &header, *active_slot)?;
+            *header = new_header;
+            *active_slot = next_slot;
+            return Ok(());
+        }
+        let next_seq = header.sequence_number.wrapping_add(1);
+        let mut new_header = header.clone();
+        new_header.sequence_number = next_seq;
+        stir_sequence_into_guid(&mut new_header.file_write_guid, next_seq);
+        stir_sequence_into_guid(&mut new_header.data_write_guid, next_seq);
+        let bytes = encode_header(&new_header);
+        let next_slot = active_slot.other();
+        self.dev_write(next_slot.offset(), &bytes)?;
+        self.dev_flush()?;
+        *header = new_header;
+        *active_slot = next_slot;
+        Ok(())
     }
 
     /// Whether this image has a parent — always `false`.
@@ -855,12 +1077,9 @@ impl VhdxReader {
         let end = offset
             .checked_add(len)
             .ok_or(Error::Corrupt("offset+len overflow"))?;
-        if end > self.virtual_size {
-            return Err(Error::OutOfBounds {
-                offset,
-                len,
-                size: self.virtual_size,
-            });
+        let size = self.virtual_size();
+        if end > size {
+            return Err(Error::OutOfBounds { offset, len, size });
         }
         Ok(Some(end))
     }
@@ -1096,7 +1315,7 @@ impl VhdxReader {
         // Compute on-disk position of this BAT entry and the
         // surrounding 4 KiB sector that contains it.
         let entry_off_in_region = (bat_idx as u64) * BAT_ENTRY_BYTES;
-        let entry_off_on_disk = self.bat_region_off + entry_off_in_region;
+        let entry_off_on_disk = self.bat_region_off.load(Ordering::Acquire) + entry_off_in_region;
         let sector_off = entry_off_on_disk & !((LOG_SECTOR_SIZE as u64) - 1);
         let entry_off_in_sector = (entry_off_on_disk - sector_off) as usize;
 
@@ -1420,6 +1639,19 @@ fn rewrite_header_clear_log(
     Ok((new_header, other))
 }
 
+/// How many BAT entries a disk of `virtual_size` bytes needs, counting
+/// the interleaved sector-bitmap entries.
+fn required_bat_entries(virtual_size: u64, block_size: u32, chunk_ratio: u64) -> Result<u64> {
+    if virtual_size == 0 {
+        return Ok(0);
+    }
+    let last_block = virtual_size.div_ceil(u64::from(block_size)) - 1;
+    let highest_index = data_bat_index(last_block, chunk_ratio);
+    highest_index.checked_add(1).ok_or(Error::Corrupt(
+        "the disk needs more BAT entries than a u64 counts",
+    ))
+}
+
 /// The BAT region has to be big enough for the disk it describes.
 ///
 /// The region table declares a length and the metadata declares a
@@ -1537,21 +1769,34 @@ fn encode_region_table(
     metadata_offset: u64,
     metadata_length: u32,
 ) -> Vec<u8> {
+    let entries = [
+        crate::region_table::RegionEntry {
+            guid: guids::BAT,
+            file_offset: bat_offset,
+            length: bat_length,
+            required: false,
+        },
+        crate::region_table::RegionEntry {
+            guid: guids::METADATA,
+            file_offset: metadata_offset,
+            length: metadata_length,
+            required: false,
+        },
+    ];
+    encode_region_table_entries(&entries)
+}
+
+fn encode_region_table_entries(entries: &[crate::region_table::RegionEntry]) -> Vec<u8> {
     let mut table = vec![0u8; REGION_TABLE_SIZE];
     table[0..4].copy_from_slice(REGION_TABLE_SIGNATURE);
-    table[8..12].copy_from_slice(&2u32.to_le_bytes());
-    for (i, (guid, offset, length)) in [
-        (guids::BAT, bat_offset, bat_length),
-        (guids::METADATA, metadata_offset, metadata_length),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    table[8..12].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (i, entry) in entries.iter().enumerate() {
         let at = 16 + i * 32;
-        table[at..at + 16].copy_from_slice(&guid);
-        table[at + 16..at + 24].copy_from_slice(&offset.to_le_bytes());
-        table[at + 24..at + 28].copy_from_slice(&length.to_le_bytes());
-        table[at + 28..at + 32].copy_from_slice(&0u32.to_le_bytes());
+        table[at..at + 16].copy_from_slice(&entry.guid);
+        table[at + 16..at + 24].copy_from_slice(&entry.file_offset.to_le_bytes());
+        table[at + 24..at + 28].copy_from_slice(&entry.length.to_le_bytes());
+        let required = u32::from(entry.required);
+        table[at + 28..at + 32].copy_from_slice(&required.to_le_bytes());
     }
     let crc = crate::region_table::compute_crc(&table)
         .expect("the encoded region table is a full 64 KiB");
