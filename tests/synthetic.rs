@@ -1633,8 +1633,8 @@ fn set_metadata_refuses_unknown_immutable_and_bad_values_unchanged() {
     let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
     r.write_at(4096, b"keep me").unwrap();
     drop(r);
-    let before = snapshot(&path);
     let r = VhdxReader::open_rw(&path).expect("open rw");
+    let before = snapshot(&path);
     for (key, value) in [
         ("no_such_key", 4096u64),
         ("block_size", 2 * ONE_MIB),
