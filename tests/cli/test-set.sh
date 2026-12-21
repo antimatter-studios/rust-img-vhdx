@@ -46,7 +46,7 @@ jq_check "set --text updated the virtual size" '.virtual_size == 20971520' text.
 
 # -- refusals leave the image byte-for-byte unchanged.
 img.vhdx refuse.vhdx create 8M
-img.vhdx refuse.vhdx write --offset 4096 <<<"hello" >/dev/null
+img.vhdx refuse.vhdx write --offset $((5 * 1048576)) <<<"allocated tail" >/dev/null
 # Replay the pending log with qemu-img so a refused set sees a clean image.
 qemu-img check -f vhdx -r all refuse.vhdx >/dev/null 2>&1
 cp refuse.vhdx refuse.before
