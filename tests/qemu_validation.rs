@@ -783,3 +783,75 @@ fn qemu_validates_and_reads_the_image_our_creator_wrote() {
     );
     assert_eq!(reopened.sector_size(), 512);
 }
+
+/// Our resize grows and shrinks an image, and qemu-img checks it, reports
+/// the new virtual size, and reads exactly the bytes that were written
+/// plus zeros where the disk grew.
+#[test]
+fn qemu_validates_our_resize_grow_and_shrink() {
+    const SIZE: u64 = 8 * 1024 * 1024;
+    const GROWN: u64 = 16 * 1024 * 1024;
+    let vhdx = tmp_path("resized");
+    let raw = raw_path("resized");
+    let before = raw_path("resized_before");
+
+    let r = VhdxReader::create(&vhdx, SIZE).expect("create the image");
+    let payload = [0xA5u8; 4096];
+    r.write_at(SIZE - 4096, &payload).unwrap();
+    r.flush().unwrap();
+    r.resize(GROWN).expect("grow the image");
+    assert_eq!(r.virtual_size(), GROWN);
+    drop(r);
+
+    qemu_check(&vhdx);
+    let info = qemu_info_json(&vhdx);
+    assert_eq!(info["virtual-size"].as_u64(), Some(GROWN));
+    assert_eq!(info["cluster-size"].as_u64(), Some(1024 * 1024));
+    qemu_convert_vhdx_to_raw(&vhdx, &raw);
+    assert_eq!(on_disk::file_len(&raw), GROWN);
+    let tail = read_region(&raw, SIZE, 4096);
+    assert!(tail.iter().all(|&b| b == 0), "grown tail is not zeros");
+    let at_end = read_region(&raw, SIZE - 4096, 4096);
+    assert_eq!(at_end, payload, "existing data changed by growth");
+
+    // Shrinking the grown-but-empty tail drops it again, and qemu-img
+    // reads the disk back at its original size and bytes.
+    let r = VhdxReader::open_rw(&vhdx).expect("open rw");
+    r.resize(SIZE).expect("shrink the image");
+    assert_eq!(r.virtual_size(), SIZE);
+    drop(r);
+    qemu_check(&vhdx);
+    let info = qemu_info_json(&vhdx);
+    assert_eq!(info["virtual-size"].as_u64(), Some(SIZE));
+    qemu_convert_vhdx_to_raw(&vhdx, &before);
+    assert_eq!(on_disk::file_len(&before), SIZE);
+    let at_end = read_region(&before, SIZE - 4096, 4096);
+    assert_eq!(at_end, payload, "shrink changed remaining data");
+}
+
+/// A qemu-img image with data in its first block can be grown by us,
+/// and qemu-img still reads that data and zeros in the new tail.
+#[test]
+fn qemu_validates_resizing_a_qemu_image() {
+    const SIZE: u64 = 4 * 1024 * 1024;
+    const GROWN: u64 = 8 * 1024 * 1024;
+    let vhdx = tmp_path("qemu_resized");
+    let raw = raw_path("qemu_resized");
+    qemu_create(&vhdx, "4M");
+    let r = VhdxReader::open_rw(&vhdx).expect("open qemu image rw");
+    let payload = [0x5Au8; 2048];
+    r.write_at(4096, &payload).unwrap();
+    r.flush().unwrap();
+    r.resize(GROWN).expect("grow the qemu image");
+    assert_eq!(r.virtual_size(), GROWN);
+    drop(r);
+
+    qemu_check(&vhdx);
+    let info = qemu_info_json(&vhdx);
+    assert_eq!(info["virtual-size"].as_u64(), Some(GROWN));
+    qemu_convert_vhdx_to_raw(&vhdx, &raw);
+    assert_eq!(on_disk::file_len(&raw), GROWN);
+    assert_eq!(read_region(&raw, 4096, 2048), payload);
+    let tail = read_region(&raw, SIZE, 4096);
+    assert!(tail.iter().all(|&b| b == 0), "grown tail is not zeros");
+}

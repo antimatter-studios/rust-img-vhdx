@@ -155,11 +155,21 @@ fn command() -> Cmd {
         )
         .subcommand(
             Cmd::new("resize")
-                .about("Grow or shrink the virtual disk (not implemented)")
-                .arg(Arg::new("size").value_name("SIZE").required(true))
+                .about("Grow or shrink the virtual disk")
+                .arg(
+                    Arg::new("size")
+                        .value_name("SIZE")
+                        .required(true)
+                        .value_parser(super::size::parse)
+                        .help("The new virtual disk size: a positive multiple of 512 bytes, at most 64 TiB"),
+                )
                 .after_help(
-                    "Examples:\n  img.vhdx disk.vhdx resize 20G\n\n\
-                     Answers `not implemented` (exit 3): the library has no resize.",
+                    "Examples:\n  img.vhdx disk.vhdx resize 20G\n  \
+                     img.vhdx disk.vhdx resize 4M\n\n\
+                     The size must be positive, a multiple of 512 bytes and no larger \
+                     than 64 TiB. Growing extends the disk with zeros and leaves \
+                     existing bytes unchanged. Shrinking refuses when allocated data \
+                     would be cut off, and a refused resize leaves the image unchanged.",
                 ),
         )
         .after_help(
@@ -220,9 +230,10 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
         "set" => Err(CliError::not_implemented(
             "set: this library changes no VHDX metadata item",
         )),
-        "resize" => Err(CliError::not_implemented(
-            "resize: this library cannot resize a VHDX image",
-        )),
+        "resize" => resize(
+            image,
+            *sub.get_one::<u64>("size").expect("clap requires the size"),
+        ),
         other => unreachable!("clap knows no verb {other}"),
     }
 }
@@ -283,6 +294,12 @@ fn file_header(image: &Path) -> Result<Option<Header>, CliError> {
 
 fn create(image: &Path, size: u64) -> Result<Outcome, CliError> {
     VhdxReader::create(image, size).map_err(|e| vhdx_error(image, e))?;
+    Ok(Outcome::done())
+}
+
+fn resize(image: &Path, size: u64) -> Result<Outcome, CliError> {
+    let reader = VhdxReader::open_rw(image).map_err(|e| vhdx_error(image, e))?;
+    reader.resize(size).map_err(|e| vhdx_error(image, e))?;
     Ok(Outcome::done())
 }
 
