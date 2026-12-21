@@ -811,6 +811,22 @@ impl VhdxReader {
         self.physical_sector_size
     }
 
+    /// Change a mutable metadata item; not implemented yet.
+    pub fn set_metadata(&self, key: &str, value: u64) -> Result<()> {
+        let _ = (key, value);
+        Err(Error::Unsupported(
+            "set: this library changes no VHDX metadata item",
+        ))
+    }
+
+    /// Change the physical sector size; not implemented yet.
+    pub fn set_physical_sector_size(&self, value: u32) -> Result<()> {
+        let _ = value;
+        Err(Error::Unsupported(
+            "set: this library changes no VHDX metadata item",
+        ))
+    }
+
     /// Resize the virtual disk to `new_virtual_size` bytes, growing or
     /// shrinking it, and return once the new geometry is durable.
     ///

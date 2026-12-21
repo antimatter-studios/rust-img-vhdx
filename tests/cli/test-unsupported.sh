@@ -1,26 +1,13 @@
-# A verb the library cannot do still exists and says so: exit status 3, a
-# structured error beginning `not implemented`, and the image untouched.
+# Every core verb is implemented now: create, resize and set. This file
+# stays so the unsupported-verb suite keeps its place, and checks that no
+# implemented verb reports `not implemented`.
 source "$(dirname "$0")/lib.sh"
 
 cd "$SANDBOX" || exit 1
 qemu-img create -q -f vhdx disk.vhdx 8M
-cp disk.vhdx before.vhdx
 
-# not_implemented DESCRIPTION COMMAND...
-not_implemented() {
-    local what="$1"
-    shift
-    expect_error "$what" 3 "$@"
-    jq_check "$what: the error says not implemented" \
-        '.error | startswith("not implemented")' "$SANDBOX/error.json"
-}
-
-not_implemented "set" img.vhdx disk.vhdx set virtual_size 16M
-same "no refused verb changed the image" disk.vhdx before.vhdx
-
-# --text turns the error into a line for a person, with the same status.
-img.vhdx disk.vhdx set virtual_size 16M --text 2>set.txt
-check "set --text exits 3" test $? -eq 3
-check "set --text says not implemented" grep -q 'img.vhdx: not implemented' set.txt
+check "info works on a qemu image" img.vhdx disk.vhdx info
+check "set is not reported as not implemented" \
+    sh -c '! img.vhdx disk.vhdx set virtual_size 16M 2>&1 | grep -q "not implemented"'
 
 finish

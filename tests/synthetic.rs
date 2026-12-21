@@ -1584,3 +1584,86 @@ fn resize_replays_a_dirty_log_before_growing() {
     let reopened = VhdxReader::open(&path).expect("reopen");
     assert_eq!(reopened.virtual_size(), new_size);
 }
+
+/// Setting `virtual_size` through the metadata API uses resize, so the
+/// BAT and the virtual-disk view stay consistent and old bytes survive.
+#[test]
+fn set_metadata_changes_virtual_size_through_resize() {
+    let path = tmp_path("set_virtual_size");
+    let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
+    let payload = [0xC3u8; 4096];
+    r.write_at(8 * ONE_MIB - 4096, &payload).unwrap();
+    r.set_metadata("virtual_size", 16 * ONE_MIB)
+        .expect("set virtual_size");
+    assert_eq!(r.virtual_size(), 16 * ONE_MIB);
+    let mut back = [0u8; 4096];
+    r.read_at(8 * ONE_MIB - 4096, &mut back).unwrap();
+    assert_eq!(back, payload);
+    let mut tail = vec![0xFFu8; 4096];
+    r.read_at(8 * ONE_MIB, &mut tail).unwrap();
+    assert!(tail.iter().all(|&b| b == 0));
+    drop(r);
+    let reopened = VhdxReader::open(&path).expect("reopen the image");
+    assert_eq!(reopened.virtual_size(), 16 * ONE_MIB);
+}
+
+/// Setting the physical sector size updates the metadata item in place,
+/// rotates the header, and survives a reopen.
+#[test]
+fn set_metadata_changes_physical_sector_size() {
+    let path = tmp_path("set_physical_sector_size");
+    let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
+    assert_eq!(r.physical_sector_size(), Some(512));
+    r.set_metadata("vhdx.physical_sector_size", 4096)
+        .expect("set physical sector size");
+    assert_eq!(r.physical_sector_size(), Some(4096));
+    r.set_physical_sector_size(512).expect("set it back");
+    assert_eq!(r.physical_sector_size(), Some(512));
+    drop(r);
+    let reopened = VhdxReader::open(&path).expect("reopen the image");
+    assert_eq!(reopened.physical_sector_size(), Some(512));
+}
+
+/// Unknown, malformed and immutable metadata settings are refused, and
+/// leave the image byte-for-byte unchanged.
+#[test]
+fn set_metadata_refuses_unknown_immutable_and_bad_values_unchanged() {
+    const MAX_VIRTUAL_SIZE: u64 = 64 * (1u64 << 40);
+    let path = tmp_path("set_refused");
+    let r = VhdxReader::create(&path, 8 * ONE_MIB).expect("create the image");
+    r.write_at(4096, b"keep me").unwrap();
+    drop(r);
+    let before = snapshot(&path);
+    let r = VhdxReader::open_rw(&path).expect("open rw");
+    for (key, value) in [
+        ("no_such_key", 4096u64),
+        ("block_size", 2 * ONE_MIB),
+        ("vhdx.logical_sector_size", 512),
+        ("format", 0),
+        ("backing", 0),
+        ("dirty", 0),
+        ("vhdx.header_sequence", 99),
+        ("vhdx.log_size", ONE_MIB),
+        ("vhdx.physical_sector_size", 1000),
+        ("vhdx.physical_sector_size", 0),
+        ("virtual_size", 0),
+        ("virtual_size", 1000),
+        ("virtual_size", MAX_VIRTUAL_SIZE + 512),
+    ] {
+        match r.set_metadata(key, value) {
+            Err(img_vhdx::Error::Corrupt(_)) => {}
+            other => panic!("{key}={value} was not refused as corrupt: {other:?}"),
+        }
+        assert!(
+            same_bytes(&path, &before),
+            "{key}={value} changed the image before refusing"
+        );
+    }
+    drop(r);
+    let ro = VhdxReader::open(&path).expect("open read-only");
+    assert!(matches!(
+        ro.set_metadata("vhdx.physical_sector_size", 4096),
+        Err(img_vhdx::Error::ReadOnly)
+    ));
+    assert!(same_bytes(&path, &before));
+}
