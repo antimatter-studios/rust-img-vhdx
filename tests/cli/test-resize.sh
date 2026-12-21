@@ -54,6 +54,9 @@ check "the remaining data survived shrink" \
 # image byte-for-byte unchanged.
 img.vhdx refuse.vhdx create 8M
 img.vhdx refuse.vhdx write --offset $((5 * MiB)) <<<"tail data" >/dev/null
+# Let qemu-img replay the pending log, so the refused shrink is tried on
+# an image with no dirty log to replay before the refusal.
+qemu-img check -f vhdx -r all refuse.vhdx >/dev/null 2>&1
 cp refuse.vhdx refuse.before
 expect_error "shrink refuses allocated data" 1 img.vhdx refuse.vhdx resize 4M
 same "the refused shrink left the image alone" refuse.vhdx refuse.before
