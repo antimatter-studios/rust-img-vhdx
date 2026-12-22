@@ -331,6 +331,7 @@ dependencies = [
  "clap",
  "crc32c",
  "rust-fs-core",
+ "same-file",
  "saphyr",
  "serde",
  "serde_json",
