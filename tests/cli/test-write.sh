@@ -91,6 +91,8 @@ cat past.bin | img.vhdx dynamic.vhdx write --offset $((SIZE - 512)) >/dev/null 2
 check "a pipe running past the end exits 1" test "${PIPESTATUS[1]}" -eq 1
 expect_error "an offset past the end" 1 img.vhdx dynamic.vhdx write --offset $((SIZE + 1)) </dev/null
 expect_error "the image as its own input" 1 img.vhdx dynamic.vhdx write --offset 0 <dynamic.vhdx
+# For that reason, and not because the image is larger than its disk.
+jq_check "the refusal names stdin as the image" '.error | contains("stdin is the image")' "$SANDBOX/error.json"
 same "no refused write changed the image" dynamic.vhdx before.vhdx
 expect_error "write without --offset" 2 img.vhdx dynamic.vhdx write </dev/null
 

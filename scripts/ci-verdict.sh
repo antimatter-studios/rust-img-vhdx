@@ -17,7 +17,7 @@ if [ "$profile" = quick ] && [ "$code" = true ]; then
 fi
 # cli and standalone always run: a change to documentation alone still runs
 # them on the full path, as it did before the quick profile existed.
-always="changes fmt unit semver cli standalone"
+always="changes fmt unit semver cli cli-windows-x86_64 cli-windows-arm64 standalone"
 full_only="test test-release qemu-validation"
 needs="$(cat)"
 echo "$needs" | jq -e 'type == "object"' >/dev/null || { echo "::error::ci-verdict: needs is not a JSON object"; exit 1; }

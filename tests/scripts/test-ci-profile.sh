@@ -32,7 +32,7 @@ bash scripts/ci-plan.sh >/dev/null 2>&1 && fail "plan accepted no arguments" || 
 # needs JSON: always-run jobs, then full-only jobs, each with a result.
 needs() {
   local a="$1" f="$2"
-  printf '{"changes":{"result":"%s"},"fmt":{"result":"%s"},"unit":{"result":"%s"},"semver":{"result":"%s"},"cli":{"result":"%s"},"standalone":{"result":"%s"},' "$a" "$a" "$a" "$a" "$a" "$a"
+  printf '{"changes":{"result":"%s"},"fmt":{"result":"%s"},"unit":{"result":"%s"},"semver":{"result":"%s"},"cli":{"result":"%s"},"cli-windows-x86_64":{"result":"%s"},"cli-windows-arm64":{"result":"%s"},"standalone":{"result":"%s"},' "$a" "$a" "$a" "$a" "$a" "$a" "$a" "$a"
   printf '"test":{"result":"%s"},"test-release":{"result":"%s"},"qemu-validation":{"result":"%s"}}' "$f" "$f" "$f"
 }
 verdict() { printf '%s' "$3" | bash scripts/ci-verdict.sh "$1" "$2" >/dev/null 2>&1; }
@@ -60,7 +60,7 @@ expect_red full true "$(needs success success | jq -c '. + {"extra":{"result":"s
 expect_red full true "not json" "unparseable needs fails"
 # A change to documentation alone still runs cli and standalone on the full
 # path, as before the quick profile: their skip is never accepted.
-for j in cli standalone; do
+for j in cli cli-windows-x86_64 cli-windows-arm64 standalone; do
   expect_red full false "$(needs success skipped | jq -c --arg j "$j" '.[$j].result = "skipped"')" "documentation-only full run refuses a skipped $j"
   expect_red quick false "$(needs success skipped | jq -c --arg j "$j" '.[$j].result = "skipped"')" "quick run refuses a skipped $j"
   # The draft guard is the one job-level if: allowed: it skips only a draft
@@ -73,7 +73,7 @@ done
 # The workflow uses both scripts, and ci-ok needs every job the verdict names.
 grep -q 'bash scripts/ci-plan.sh' .github/workflows/ci.yml && ok "ci.yml plans with ci-plan.sh" || fail "ci.yml does not call ci-plan.sh"
 grep -q 'bash scripts/ci-verdict.sh' .github/workflows/ci.yml && ok "ci-ok decides with ci-verdict.sh" || fail "ci-ok does not call ci-verdict.sh"
-grep -q 'needs: \[changes, test, test-release, fmt, qemu-validation, cli, semver, standalone, unit\]' .github/workflows/ci.yml \
+grep -q 'needs: \[changes, test, test-release, fmt, qemu-validation, cli, cli-windows-x86_64, cli-windows-arm64, semver, standalone, unit\]' .github/workflows/ci.yml \
   && ok "ci-ok needs every planned job" || fail "ci-ok needs list differs from the verdict's jobs"
 grep -qE '^  workflow_dispatch:' .github/workflows/ci.yml && ok "ci.yml has a manual full run" || fail "ci.yml lost workflow_dispatch"
 grep -qE '^  merge_group:' .github/workflows/ci.yml && ok "ci.yml still runs in the merge queue" || fail "ci.yml lost merge_group"
