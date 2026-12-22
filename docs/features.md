@@ -48,7 +48,8 @@ States:
 | Header rotation with a fresh `file_write_guid` after each publish | Supported | 0.2.0 | | `synthetic.rs` |
 | A log an earlier writer left, replayed before a write | Supported | 0.2.0 | | `synthetic.rs` |
 | Writes to partially present blocks | Refused | 0.2.0 | | `synthetic.rs` |
-| Creating or resizing an image | Not supported | | | `tests/cli/test-unsupported.sh` |
+| Creating, resizing or setting metadata on an image | Supported | 0.9.0 (#205) | | `tests/cli/test-create.sh`, `tests/cli/test-resize.sh`, `tests/synthetic.rs`, `tests/cli/test-set.sh` |
+| Setting mutable metadata (`virtual_size`, `PhysicalSectorSize`) | Supported | 0.9.0 (#205) | | `tests/synthetic.rs`, `tests/cli/test-set.sh` |
 
 ## Interfaces
 
@@ -57,6 +58,8 @@ States:
 | Rust API, over a path or any `rust-fs-core` device | Supported | 0.2.0 | | `synthetic.rs` |
 | C ABI returning `FsCoreDevice` handles | Supported | 0.2.0 | | `header_names_the_built_library.rs` |
 | `img.vhdx` `info`/`get`, `read`, `write` (`--features cli`) | Supported | 0.5.0 | | `cli_read.rs`, `cli_write.rs`, `tests/cli/test-info.sh`, `tests/cli/test-read.sh`, `tests/cli/test-write.sh` |
-| `img.vhdx` `create`, `resize`, `set` | Not supported (`not implemented`, exit 3) | 0.5.0 | | `tests/cli/test-unsupported.sh` |
 | `rust-img-vhdx doctor`, man pages, shell completions | Supported | 0.5.0 | | `tests/cli/test-names.sh`, `tests/cli/test-docs.sh` |
 | Building the tool from a checkout or a release tag with no other repository beside it, on Linux and Windows | Supported | 0.6.1 (#169) | | the `standalone` CI job |
+| `img.vhdx` `create` | Supported | 0.9.0 (#201) | | `tests/cli/test-create.sh`, `tests/cli/test-docs.sh` |
+| `img.vhdx` `resize` | Supported | 0.9.0 (#204) | | `tests/cli/test-resize.sh`, `qemu_validation.rs` |
+| `img.vhdx` `set` | Supported | 0.9.0 (#205) | | `tests/cli/test-set.sh` |

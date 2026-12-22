@@ -10,6 +10,55 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-22
+
+### Added
+
+- Releases carry the command-line tool for Windows, as `windows-x86_64` and `windows-arm64` zips.
+
+- **`img.vhdx create` and `VhdxReader::create` write an empty dynamic VHDX**
+  (#200). The creator writes 1 MiB payload blocks, 512-byte logical sectors,
+  a 1 MiB log region, NotPresent BAT entries, the required metadata items and
+  both valid header and region-table slots with CRC-32C.
+- **`img.vhdx <image> create <size>` refuses zero, non-sector-multiple sizes
+  and existing files** (#200). `resize` and `set` remain `not implemented`
+  (exit 3).
+
+- **`VhdxReader::set_metadata` and `img.vhdx <image> set <KEY> <VALUE>`
+  change existing mutable VHDX metadata** (#205). `virtual_size` delegates
+  to `VhdxReader::resize`, keeping the BAT and virtual-disk view consistent;
+  `vhdx.physical_sector_size` updates the PhysicalSectorSize item through
+  the log with header rotation. Unknown keys, malformed values and immutable
+  items are refused with a nonzero non-3 status and leave the image
+  byte-for-byte unchanged.
+
+- **`VhdxReader::resize` and `img.vhdx <image> resize <size>` resize a
+  dynamic VHDX** (#204). Growing extends the BAT with NotPresent entries so
+  the new tail reads as zeros, relocating the BAT to the tail when its
+  region is too short, and replaying the dirty log before resizing.
+  Shrinking refuses when allocated data would be cut off. Zero,
+  non-512-byte-aligned and above-64-TiB sizes are refused without changing
+  the image.
+
+### Changed
+
+- **The C ABI symbol check is rust-fs-core's, run in place** (#651). `chore staticlib` and CI call `../rust-fs-core/scripts/check-c-abi-symbols.sh`, so this repository keeps no copy of the script or its guard, and the workflow checkouts follow the rust-fs-core commit that carries it.
+
+- **The C ABI is behind an `ffi` feature, off by default** (#197). `capi`
+  and rust-fs-core's `ffi` module beneath it compile only with
+  `features = ["ffi"]`, so a Rust crate that depends on this one no longer
+  links a second copy of core's `fs_core_*` symbols. A consumer of the C
+  ABI (the static library and `include/img_vhdx.h`) must now ask for
+  `ffi`; `chore staticlib` does.
+
+### Fixed
+
+- On Windows, `img.vhdx write` refuses the image as its own input and says so; an image smaller than its virtual disk used to be written into itself.
+
+- **The creator refuses a virtual size above the 64 TiB VHDX maximum** (#203).
+  `VhdxReader::create` returns `Error::Corrupt` and `img.vhdx create` exits 1
+  without leaving a file, matching `qemu-img`'s maximum of 64TB.
+
 ## [0.8.0] — 2026-12-17
 
 ### Changed
@@ -595,7 +644,8 @@ pull request; a release gathers them into a section here.
 
 - `am-fs-core` dependency moves to 0.2.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.0...v0.6.1
