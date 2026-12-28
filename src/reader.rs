@@ -285,6 +285,84 @@ fn validate_log_region(dev_size: u64, header: &Header) -> Result<()> {
     Ok(())
 }
 
+/// The regions a file declares have to be places a region may live.
+///
+/// Each non-empty region must start at or after the first megabyte,
+/// be aligned to a megabyte boundary and end inside the file. No two
+/// regions may overlap. Without this a crafted image can place the BAT
+/// or metadata region on top of the header section or each other, and
+/// the first write then overwrites the header or metadata that locates
+/// the image (#213).
+///
+/// Unknown optional regions with zero length are ignored: they claim no
+/// bytes and are how older fixtures record a placeholder entry.
+fn validate_declared_regions(
+    dev_size: u64,
+    regions: &crate::region_table::RegionTable,
+) -> Result<()> {
+    let name_of = |guid: &[u8; 16]| -> &'static str {
+        if guid == &guids::BAT {
+            "BAT region"
+        } else if guid == &guids::METADATA {
+            "metadata region"
+        } else {
+            "declared region"
+        }
+    };
+    let mut spans: Vec<(u64, u64, &'static str)> = Vec::new();
+    for entry in &regions.entries {
+        let is_known = entry.guid == guids::BAT || entry.guid == guids::METADATA;
+        if entry.length == 0 {
+            if is_known {
+                return Err(Error::Corrupt(match name_of(&entry.guid) {
+                    "BAT region" => "BAT region has zero length",
+                    _ => "metadata region has zero length",
+                }));
+            }
+            continue;
+        }
+        let name = name_of(&entry.guid);
+        let offset = entry.file_offset;
+        let len = u64::from(entry.length);
+        if offset < ONE_MIB {
+            return Err(Error::Corrupt(match name {
+                "BAT region" => "BAT region starts inside the file's header section",
+                "metadata region" => "metadata region starts inside the file's header section",
+                _ => "declared region starts inside the file's header section",
+            }));
+        }
+        if !offset.is_multiple_of(ONE_MIB) {
+            return Err(Error::Corrupt(match name {
+                "BAT region" => "BAT region is not aligned to a megabyte boundary",
+                "metadata region" => "metadata region is not aligned to a megabyte boundary",
+                _ => "declared region is not aligned to a megabyte boundary",
+            }));
+        }
+        let end = offset.checked_add(len).ok_or(Error::Corrupt(match name {
+            "BAT region" => "BAT region reaches past the end of the file",
+            "metadata region" => "metadata region reaches past the end of the file",
+            _ => "declared region reaches past the end of the file",
+        }))?;
+        if end > dev_size {
+            return Err(Error::Corrupt(match name {
+                "BAT region" => "BAT region reaches past the end of the file",
+                "metadata region" => "metadata region reaches past the end of the file",
+                _ => "declared region reaches past the end of the file",
+            }));
+        }
+        spans.push((offset, end, name));
+    }
+    spans.sort_unstable_by_key(|&(start, _, _)| start);
+    for pair in spans.windows(2) {
+        if pair[1].0 < pair[0].1 {
+            return Err(Error::Corrupt(
+                "two declared regions overlap, so a write to one can overwrite the other",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The log region must not sit on top of a region the file declares.
 ///
 /// Separate from [`validate_log_region`] because it needs the region
@@ -520,6 +598,7 @@ impl VhdxReader {
         //     question cannot be answered, so the open stops rather
         //     than writing on the strength of a file it cannot read.
         let regions_before_replay = pick_region_table(&dev, dev_size)?;
+        validate_declared_regions(dev_size, &regions_before_replay)?;
         log_region_clear_of_declared_regions(&regions_before_replay, &header)?;
 
         // 3. Log replay. Only attempted when log_offset and log_length
@@ -580,6 +659,7 @@ impl VhdxReader {
 
         // 4. Region table.
         let region_table = pick_region_table(&dev, dev_size)?;
+        validate_declared_regions(dev_size, &region_table)?;
 
         // 4a. A region this reader does not know, that the file says it
         //     must. See `RegionTable::unknown_required`: the flag exists

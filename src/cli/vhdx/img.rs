@@ -444,12 +444,28 @@ fn range(size: u64, offset: Option<u64>, length: Option<u64>) -> Result<(u64, u6
     Ok((offset, length))
 }
 
+/// Whether the output path is the image being read, through any name or
+/// link. Replacing the image with its raw bytes while reading it would
+/// destroy the source.
+fn output_is_the_image(image: &Path, dest: &Path) -> bool {
+    match (
+        same_file::Handle::from_path(image),
+        same_file::Handle::from_path(dest),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Stream the guest's bytes. Each chunk is read before it is written, so
 /// an image that turns out unreadable part-way stops with status 1; what
 /// can be refused up front (no image, a range past the end) is refused
-/// before a byte is written. `-o FILE` writes `FILE.partial` and renames
-/// it, so FILE is never left half written, and skips runs of zeros so a
-/// mostly empty disk makes a sparse file.
+/// before a byte is written. `-o FILE` stages through a private,
+/// unpredictably named file created with `create_new` in FILE's
+/// directory and renames it into place, so FILE is never left half
+/// written, a pre-existing symlink or `.partial` file cannot be followed
+/// or truncated, and runs of zeros are skipped so a mostly empty disk
+/// makes a sparse file.
 fn read(
     image: &Path,
     offset: Option<u64>,
@@ -486,14 +502,27 @@ fn read(
             }
         }
         Some(dest) => {
-            let mut partial = dest.as_os_str().to_owned();
-            partial.push(".partial");
-            let partial = PathBuf::from(partial);
+            if output_is_the_image(image, &dest) {
+                return Err(CliError::failed(format!(
+                    "{}: the output is the image being read",
+                    image.display()
+                )));
+            }
+            let dir = dest
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let mut staging = tempfile::Builder::new()
+                .prefix(".img.vhdx-")
+                .rand_bytes(12)
+                .tempfile_in(dir)
+                .map_err(|e| {
+                    CliError::failed(format!("stage output for {}: {e}", dest.display()))
+                })?;
             let copied = (|| -> Result<(), CliError> {
-                let io = |e: std::io::Error| {
-                    CliError::failed(format!("write {}: {e}", partial.display()))
-                };
-                let mut f = std::fs::File::create(&partial).map_err(io)?;
+                let io =
+                    |e: std::io::Error| CliError::failed(format!("write {}: {e}", dest.display()));
+                let f = staging.as_file_mut();
                 let mut at = offset;
                 let end = offset + length;
                 while at < end {
@@ -512,12 +541,10 @@ fn read(
                 f.set_len(length).map_err(io)?;
                 f.sync_all().map_err(io)
             })();
-            if let Err(e) = copied {
-                let _ = std::fs::remove_file(&partial);
-                return Err(e);
-            }
-            std::fs::rename(&partial, &dest)
-                .map_err(|e| CliError::failed(format!("rename to {}: {e}", dest.display())))?;
+            copied?;
+            staging.persist(&dest).map_err(|e| {
+                CliError::failed(format!("rename to {}: {}", dest.display(), e.error))
+            })?;
         }
     }
     Ok(Outcome::done())
