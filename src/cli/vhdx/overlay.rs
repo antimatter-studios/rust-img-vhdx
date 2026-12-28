@@ -28,6 +28,11 @@ use fs_core::{BlockDevice, BlockRead, Error, Result};
 /// the granularity of everything a replay writes.
 const PAGE: u64 = 4096;
 
+enum Page {
+    Data(Box<[u8]>),
+    Zero,
+}
+
 pub struct Overlay {
     base: Box<dyn BlockRead>,
     /// The base's length, read once: the file is not written, so it does
@@ -36,8 +41,10 @@ pub struct Overlay {
     /// The device's length as the replay has made it: the base's, or
     /// longer once a replay has grown it with `set_len`.
     len: Mutex<u64>,
-    /// Every page written, keyed by its index, whole.
-    pages: Mutex<HashMap<u64, Box<[u8]>>>,
+    /// Every page written or zeroed, keyed by its index. A whole-page zero
+    /// write stores `Page::Zero` without reading or holding a page of the
+    /// base, so replaying a zero span costs no data memory.
+    pages: Mutex<HashMap<u64, Page>>,
     written: AtomicBool,
 }
 
@@ -106,7 +113,8 @@ impl BlockRead for Overlay {
         for (index, in_page, pos, n) in Self::pieces(offset, buf.len()) {
             let dst = &mut buf[pos..pos + n];
             match pages.get(&index) {
-                Some(page) => dst.copy_from_slice(&page[in_page..in_page + n]),
+                Some(Page::Data(page)) => dst.copy_from_slice(&page[in_page..in_page + n]),
+                Some(Page::Zero) => dst.fill(0),
                 None => self.read_base(index * PAGE + in_page as u64, dst)?,
             }
         }
@@ -121,17 +129,41 @@ impl BlockRead for Overlay {
 impl BlockDevice for Overlay {
     fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
         self.bound(offset, buf.len())?;
+        let all_zero = buf.iter().all(|b| *b == 0);
         let mut pages = self.pages.lock().unwrap();
         for (index, in_page, pos, n) in Self::pieces(offset, buf.len()) {
-            let page = match pages.entry(index) {
-                Entry::Occupied(e) => e.into_mut(),
+            if all_zero && in_page == 0 && n == PAGE as usize {
+                pages.insert(index, Page::Zero);
+                continue;
+            }
+            match pages.entry(index) {
+                Entry::Occupied(mut e) => match e.get_mut() {
+                    Page::Data(page) => {
+                        if all_zero {
+                            page[in_page..in_page + n].fill(0);
+                        } else {
+                            page[in_page..in_page + n].copy_from_slice(&buf[pos..pos + n]);
+                        }
+                    }
+                    Page::Zero => {
+                        if !all_zero {
+                            let mut page = vec![0u8; PAGE as usize].into_boxed_slice();
+                            page[in_page..in_page + n].copy_from_slice(&buf[pos..pos + n]);
+                            *e.get_mut() = Page::Data(page);
+                        }
+                    }
+                },
                 Entry::Vacant(e) => {
                     let mut page = vec![0u8; PAGE as usize].into_boxed_slice();
                     self.read_base(index * PAGE, &mut page)?;
-                    e.insert(page)
+                    if all_zero {
+                        page[in_page..in_page + n].fill(0);
+                    } else {
+                        page[in_page..in_page + n].copy_from_slice(&buf[pos..pos + n]);
+                    }
+                    e.insert(Page::Data(page));
                 }
-            };
-            page[in_page..in_page + n].copy_from_slice(&buf[pos..pos + n]);
+            }
         }
         self.written.store(true, Ordering::SeqCst);
         Ok(())
@@ -205,6 +237,55 @@ mod tests {
         assert_eq!(
             got, want,
             "a write across a page boundary reads back over the base"
+        );
+    }
+
+    /// A zero write must not read or hold one page per touched sector:
+    /// replaying a zero descriptor used to materialise every 4 KiB page
+    /// of the span in the overlay, turning a small image into gigabytes
+    /// of memory for `info`.
+    #[test]
+    fn a_zero_write_does_not_read_or_materialise_the_pages_it_zeros() {
+        struct CountingBase {
+            len: u64,
+            reads: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        }
+        impl BlockRead for CountingBase {
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+                assert!(
+                    offset + buf.len() as u64 <= self.len,
+                    "read past the base's end: {offset} + {}",
+                    buf.len()
+                );
+                self.reads
+                    .fetch_add(buf.len() as u64, std::sync::atomic::Ordering::SeqCst);
+                buf.fill(0xAA);
+                Ok(())
+            }
+            fn size_bytes(&self) -> u64 {
+                self.len
+            }
+        }
+
+        let len = 16 * 1024 * 1024u64;
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let o = Overlay::new(Box::new(CountingBase {
+            len,
+            reads: reads.clone(),
+        }));
+        let zeros = vec![0u8; len as usize];
+        o.write_at(0, &zeros).unwrap();
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "zeroing {len} bytes read the base instead of recording a zero range"
+        );
+        assert!(o.written());
+        let mut got = vec![0xFFu8; 64 * 1024];
+        o.read_at(4096, &mut got).unwrap();
+        assert!(
+            got.iter().all(|b| *b == 0),
+            "the zeroed range did not read back as zeros"
         );
     }
 

@@ -597,6 +597,100 @@ fn select_chain(log_bytes: &[u8], found: Vec<LogEntry>) -> crate::error::Result<
 /// can have grown the file.
 const MAX_BLOCK_SIZE: u64 = 256 * 1024 * 1024;
 
+/// The most a single "zero" descriptor may zero: one VHDX block. A
+/// descriptor carries an attacker-chosen length with no data sector to
+/// account for it, so a chain of them used to multiply itself by the
+/// whole extent the chain was allowed to reach.
+const MAX_ZERO_SPAN: u64 = MAX_BLOCK_SIZE;
+
+/// The hard ceiling on bytes one log chain may write, whatever the image
+/// size or log length says. Two maximum-size blocks leave room for one
+/// block of zeroing plus the journaled metadata around it; a chain that
+/// asks for more than this is not describing bounded recovery.
+const MAX_REPLAY_WRITES: u64 = 2 * MAX_BLOCK_SIZE;
+
+/// Check every descriptor in `chain` against the replay budget before
+/// anything is written or the device is extended.
+///
+/// The budget is three bounds together, because each alone leaves a hole:
+///
+/// - a zero descriptor may span at most one VHDX block;
+/// - the chain's total descriptor writes may not exceed the image's
+///   current size, one maximum-size block, and the bytes the chain
+///   occupies in the log;
+/// - and no chain may write more than two maximum-size blocks in total,
+///   even on a large or sparse image.
+///
+/// Growth follows the same limit as total writes. The extent
+/// [`allowed_extent`] permits is one block per descriptor, which can be
+/// gigabytes from a tiny log; the file is not extended past the budget
+/// before its metadata and BAT have been validated.
+pub(crate) fn plan_replay(current: u64, chain: &[LogEntry]) -> Result<u64> {
+    let mut log_bytes: u64 = 0;
+    for entry in chain {
+        log_bytes = log_bytes
+            .checked_add(u64::from(entry.header.entry_length))
+            .ok_or_else(|| Error::LogReplay("the chain's total log entry bytes overflow".into()))?;
+    }
+    let extent_limit = current
+        .checked_add(MAX_BLOCK_SIZE)
+        .and_then(|n| n.checked_add(log_bytes))
+        .ok_or_else(|| Error::LogReplay("the replay extent limit overflows".into()))?;
+    let write_limit = extent_limit.min(MAX_REPLAY_WRITES);
+    let extent = allowed_extent(current, chain);
+    if extent > extent_limit {
+        return Err(Error::LogReplay(format!(
+            "the chain would extend the device to {extent} bytes, past the \
+             {extent_limit}-byte replay limit"
+        )));
+    }
+
+    let mut total: u64 = 0;
+    for entry in chain {
+        for d in &entry.descriptors {
+            let (file_offset, length) = match d {
+                Descriptor::Zero {
+                    zero_length,
+                    file_offset,
+                    ..
+                } => (*file_offset, *zero_length),
+                Descriptor::Data {
+                    file_offset,
+                    sector,
+                    ..
+                } => (*file_offset, sector.len() as u64),
+            };
+            if matches!(d, Descriptor::Zero { .. }) && length > MAX_ZERO_SPAN {
+                return Err(Error::LogReplay(format!(
+                    "zero descriptor at {file_offset} spans {length} bytes, past \
+                     the {MAX_ZERO_SPAN}-byte one-block replay limit"
+                )));
+            }
+            let end = file_offset.checked_add(length).ok_or_else(|| {
+                Error::LogReplay(format!(
+                    "descriptor at {file_offset} spans {length} bytes, which overflows"
+                ))
+            })?;
+            if end > extent {
+                return Err(Error::LogReplay(format!(
+                    "descriptor writes {length} bytes at {file_offset}, ending at {end} \
+                     on a device of {extent} bytes"
+                )));
+            }
+            total = total
+                .checked_add(length)
+                .ok_or_else(|| Error::LogReplay("the chain's descriptor bytes overflow".into()))?;
+            if total > write_limit {
+                return Err(Error::LogReplay(format!(
+                    "the chain's descriptors write {total} bytes, past the \
+                     {write_limit}-byte replay limit"
+                )));
+            }
+        }
+    }
+    Ok(extent)
+}
+
 /// How far the file may reach once this chain has been applied.
 ///
 /// The greater of what the file is now and what the chain says it
@@ -690,35 +784,12 @@ pub fn apply_chain(dev: &Arc<dyn BlockDevice>, chain: &[LogEntry]) -> Result<()>
     // allocation, and a VHDX block is at most `MAX_BLOCK_SIZE`, so a
     // chain cannot have made the file grow by more than one block per
     // descriptor. A `last_file_offset` beyond that is not describing
-    // this file.
-    let dev_size = allowed_extent(dev.size_bytes(), chain);
-    for entry in chain {
-        for d in &entry.descriptors {
-            let (file_offset, length) = match d {
-                Descriptor::Zero {
-                    zero_length,
-                    file_offset,
-                    ..
-                } => (*file_offset, *zero_length),
-                Descriptor::Data {
-                    file_offset,
-                    sector,
-                    ..
-                } => (*file_offset, sector.len() as u64),
-            };
-            let end = file_offset.checked_add(length).ok_or_else(|| {
-                Error::LogReplay(format!(
-                    "descriptor at {file_offset} spans {length} bytes, which overflows"
-                ))
-            })?;
-            if end > dev_size {
-                return Err(Error::LogReplay(format!(
-                    "descriptor writes {length} bytes at {file_offset}, ending at {end} \
-                     on a device of {dev_size} bytes"
-                )));
-            }
-        }
-    }
+    // this file. `plan_replay` then applies the tighter byte budget
+    // above: one zero descriptor per block, total writes and growth
+    // within the current size, one block and the chain's log bytes, and
+    // never more than two blocks in total. All of that is checked before
+    // `set_len` or any descriptor write below.
+    let dev_size = plan_replay(dev.size_bytes(), chain)?;
 
     // NOW MAKE THE ROOM, ONCE, BEFORE THE FIRST WRITE.
     //

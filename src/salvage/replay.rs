@@ -80,7 +80,7 @@ impl<'a> Replay<'a> {
         {
             return Err("image is shorter than the flushed extent recorded in its log".into());
         }
-        let size = log::allowed_extent(self.size, &chain);
+        let size = log::plan_replay(self.size, &chain).map_err(|error| error.to_string())?;
         let mut writes = Vec::new();
         for entry in chain {
             if entry.header.last_file_offset > size {

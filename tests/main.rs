@@ -23,6 +23,7 @@ mod corruption;
 mod feature_gated_targets;
 mod ffi_is_opt_in;
 mod fuzz_decoders;
+mod log_replay_bounds;
 mod release_attestation;
 mod salvage;
 mod save_order;
