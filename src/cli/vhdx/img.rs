@@ -541,9 +541,7 @@ fn read(
                 f.set_len(length).map_err(io)?;
                 f.sync_all().map_err(io)
             })();
-            if let Err(e) = copied {
-                return Err(e);
-            }
+            copied?;
             staging.persist(&dest).map_err(|e| {
                 CliError::failed(format!("rename to {}: {}", dest.display(), e.error))
             })?;

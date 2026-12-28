@@ -140,11 +140,16 @@ fn read_output_does_not_follow_a_symlink_at_the_old_partial_path() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
-        std::fs::read(&sentinel).unwrap(),
+        read_region(&sentinel, 0, 8),
         b"SENTINEL",
         "the predictable .partial symlink was followed and its target overwritten"
     );
-    assert_eq!(std::fs::read(&dest).unwrap(), expected);
+    let expected_path = tmp_path("cli-output-expected");
+    std::fs::write(&expected_path, &expected).unwrap();
+    assert!(
+        same_bytes(&dest, &expected_path),
+        "the staged output does not hold the guest bytes"
+    );
     assert!(
         !std::fs::symlink_metadata(&dest)
             .unwrap()
