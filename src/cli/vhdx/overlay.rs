@@ -208,6 +208,55 @@ mod tests {
         );
     }
 
+    /// A zero write must not read or hold one page per touched sector:
+    /// replaying a zero descriptor used to materialise every 4 KiB page
+    /// of the span in the overlay, turning a small image into gigabytes
+    /// of memory for `info`.
+    #[test]
+    fn a_zero_write_does_not_read_or_materialise_the_pages_it_zeros() {
+        struct CountingBase {
+            len: u64,
+            reads: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        }
+        impl BlockRead for CountingBase {
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+                assert!(
+                    offset + buf.len() as u64 <= self.len,
+                    "read past the base's end: {offset} + {}",
+                    buf.len()
+                );
+                self.reads
+                    .fetch_add(buf.len() as u64, std::sync::atomic::Ordering::SeqCst);
+                buf.fill(0xAA);
+                Ok(())
+            }
+            fn size_bytes(&self) -> u64 {
+                self.len
+            }
+        }
+
+        let len = 16 * 1024 * 1024u64;
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let o = Overlay::new(Box::new(CountingBase {
+            len,
+            reads: reads.clone(),
+        }));
+        let zeros = vec![0u8; len as usize];
+        o.write_at(0, &zeros).unwrap();
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "zeroing {len} bytes read the base instead of recording a zero range"
+        );
+        assert!(o.written());
+        let mut got = vec![0xFFu8; 64 * 1024];
+        o.read_at(4096, &mut got).unwrap();
+        assert!(
+            got.iter().all(|b| *b == 0),
+            "the zeroed range did not read back as zeros"
+        );
+    }
+
     #[test]
     fn growth_reads_as_zeros_past_the_base_and_a_shrink_is_refused() {
         let o = Overlay::new(Box::new(Bytes(base())));
