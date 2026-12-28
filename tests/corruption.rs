@@ -967,6 +967,102 @@ fn a_bat_region_length_that_is_not_whole_entries_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
+// BAT and metadata region placement and overlap
+// ---------------------------------------------------------------------------
+
+/// Rewrite one named region entry in both region-table copies, repairing
+/// each CRC-32C.
+fn set_region_placement(path: &std::path::Path, guid: [u8; 16], file_offset: u64, length: u32) {
+    let mut table = read_region(path, REGION_TABLE1_OFFSET, REGION_TABLE_SIZE);
+    let count = u32::from_le_bytes(table[8..12].try_into().unwrap()) as usize;
+    let mut found = false;
+    for i in 0..count {
+        let off = 16 + i * 32;
+        if table[off..off + 16] == guid {
+            table[off + 16..off + 24].copy_from_slice(&file_offset.to_le_bytes());
+            table[off + 24..off + 28].copy_from_slice(&length.to_le_bytes());
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "region table has no entry for the GUID");
+    table[4..8].fill(0);
+    let crc = img_vhdx::region_table::compute_crc(&table).expect("a full-size region table");
+    table[4..8].copy_from_slice(&crc.to_le_bytes());
+    for off in [REGION_TABLE1_OFFSET, REGION_TABLE2_OFFSET] {
+        write_region(path, off, &table);
+    }
+}
+
+/// A crafted image whose metadata region overlaps the BAT region was
+/// accepted at open, and the first write could land on region metadata.
+#[test]
+fn overlapping_bat_and_metadata_regions_are_refused_at_open() {
+    let path = tmp_path("regions_overlap");
+    build_big_vhdx(&path, &pattern_block(3));
+    // Metadata starts at 5 MiB and claims 2 MiB, covering the BAT at 6 MiB.
+    set_region_placement(
+        &path,
+        METADATA_GUID,
+        BIG_METADATA_OFFSET,
+        (2 * ONE_MIB) as u32,
+    );
+
+    match VhdxReader::open(&path) {
+        Err(Error::Corrupt(msg)) => assert!(
+            msg.contains("overlap"),
+            "refused, but not for the overlap: {msg}"
+        ),
+        Ok(_) => panic!("an image with overlapping BAT and metadata regions was accepted"),
+        Err(other) => panic!("expected Corrupt, got {other:?}"),
+    }
+}
+
+/// A metadata region placed inside the first megabyte overlaps the
+/// headers and region tables, which a write can then destroy.
+#[test]
+fn a_metadata_region_inside_the_header_section_is_refused_at_open() {
+    let path = tmp_path("metadata_in_headers");
+    build_vhdx(&path, &[0u8; BLOCK_SIZE as usize]);
+    let metadata = encode_metadata(BLOCK_SIZE, VIRTUAL_DISK_SIZE, SECTOR_SIZE);
+    // Move the metadata table to 256 KiB's slot area inside the header
+    // section, leaving the region table in slot 1 valid. The region-table
+    // rewrite goes first because it also writes slot 2 at 256 KiB.
+    set_region_placement(&path, METADATA_GUID, 256 * 1024, metadata.len() as u32);
+    write_region(&path, 256 * 1024, &metadata);
+
+    match VhdxReader::open(&path) {
+        Err(Error::Corrupt(msg)) => assert!(
+            msg.contains("header section"),
+            "refused, but not for header-section placement: {msg}"
+        ),
+        Ok(_) => panic!("a metadata region inside the header section was accepted"),
+        Err(other) => panic!("expected Corrupt, got {other:?}"),
+    }
+}
+
+/// A BAT region off the megabyte grid violates the format's region
+/// alignment.
+#[test]
+fn an_unaligned_bat_region_is_refused_at_open() {
+    let path = tmp_path("bat_unaligned");
+    build_vhdx(&path, &[0u8; BLOCK_SIZE as usize]);
+    let bat = read_region(&path, BAT_REGION_OFFSET, BAT_REGION_LEN as usize);
+    let unaligned = BAT_REGION_OFFSET + 4096;
+    write_region(&path, unaligned, &bat);
+    set_region_placement(&path, BAT_GUID, unaligned, BAT_REGION_LEN);
+
+    match VhdxReader::open(&path) {
+        Err(Error::Corrupt(msg)) => assert!(
+            msg.contains("aligned") || msg.contains("megabyte"),
+            "refused, but not for alignment: {msg}"
+        ),
+        Ok(_) => panic!("an unaligned BAT region was accepted"),
+        Err(other) => panic!("expected Corrupt, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Differencing images
 // ---------------------------------------------------------------------------
 

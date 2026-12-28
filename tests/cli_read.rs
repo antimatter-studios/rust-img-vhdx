@@ -10,7 +10,7 @@
 
 use crate::common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::*;
@@ -110,4 +110,69 @@ fn a_clean_image_is_not_dirty() {
     build_big_vhdx(&path, &pattern_block(3));
     let out = img(&path, &["get", "dirty", "--text"]);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "false");
+}
+
+#[cfg(unix)]
+#[test]
+fn read_output_does_not_follow_a_symlink_at_the_old_partial_path() {
+    use std::os::unix::fs::symlink;
+
+    let image = tmp_path("cli-output-symlink");
+    build_big_vhdx(&image, &pattern_block(3));
+    let expected = img(&image, &["read"]).stdout;
+    assert!(!expected.is_empty());
+
+    let dest = tmp_path("cli-output-dest");
+    let sentinel = tmp_path("cli-output-sentinel");
+    std::fs::write(&sentinel, b"SENTINEL").unwrap();
+    let partial = PathBuf::from(format!("{}.partial", dest.display()));
+    let _ = std::fs::remove_file(&partial);
+    symlink(&sentinel, &partial).unwrap();
+
+    let out = img(
+        &image,
+        &["read", "-o", dest.to_str().expect("UTF-8 temp path")],
+    );
+    let _ = std::fs::remove_file(&partial);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&sentinel).unwrap(),
+        b"SENTINEL",
+        "the predictable .partial symlink was followed and its target overwritten"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), expected);
+    assert!(
+        !std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the output was replaced by the pre-existing symlink"
+    );
+}
+
+#[test]
+fn read_output_aliasing_the_image_is_refused_and_leaves_the_image_alone() {
+    let image = tmp_path("cli-output-alias");
+    build_big_vhdx(&image, &pattern_block(3));
+    let before = snapshot(&image);
+
+    let out = img(
+        &image,
+        &["read", "-o", image.to_str().expect("UTF-8 temp path")],
+    );
+    assert!(
+        !out.status.success(),
+        "read -o onto its own image must be refused, got stdout {} bytes",
+        out.stdout.len()
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("image"),
+        "the refusal must name the image: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(same_bytes(&image, &before), "the refusal changed the image");
 }
