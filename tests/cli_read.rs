@@ -10,7 +10,7 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use common::*;
@@ -116,6 +116,7 @@ fn a_clean_image_is_not_dirty() {
 #[test]
 fn read_output_does_not_follow_a_symlink_at_the_old_partial_path() {
     use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
 
     let image = tmp_path("cli-output-symlink");
     build_big_vhdx(&image, &pattern_block(3));
