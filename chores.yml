@@ -250,12 +250,16 @@ tasks:
       - 'bash ../rust-fs-core/scripts/test-floor.sh debug 235'
 
   test:unit:
-    desc: 'The unit tier of the quick profile: the library and tests/ci_profile.rs in a debug build'
+    desc: 'The unit tier of the quick profile: the library and the CI-guard modules of tests/main.rs in a debug build'
     # The tier a pull request gates on, with the workflow's budget and floor.
-    # A strict subset of test:debug, so the debug budget covers it. The
-    # floor: 193 executed (74 library, 119 ci_profile), 174 a tenth below.
+    # A strict subset of test:debug, so the debug budget covers it. The same
+    # selection as ci.yml's `unit` job: `tests/*.rs` are modules of
+    # tests/main.rs (`autotests = false`), so the CI guards are selected by
+    # name from that one target. The floor: 174, a tenth below the 193 this
+    # tier had when it was added; current main run 52926698526 executed 211
+    # (74 library, 137 main), and the floor moves up with the suite.
     cmds:
-      - 'EXPECT_OVERFLOW_CHECKS=1 bash ../rust-fs-core/scripts/tier.sh "unit (debug)" unit 440 30000 -- cargo test --locked --lib --test ci_profile'
+      - 'EXPECT_OVERFLOW_CHECKS=1 bash ../rust-fs-core/scripts/tier.sh "unit (debug)" unit 440 30000 -- cargo test --locked --lib --test main -- --skip changelog:: --skip cli_read:: --skip cli_write:: --skip corruption:: --skip feature_gated_targets:: --skip fuzz_decoders:: --skip release_attestation:: --skip save_order:: --skip synthetic:: --skip every_test_file_is_compiled'
       - 'bash ../rust-fs-core/scripts/test-floor.sh unit 174'
 
   test:release:

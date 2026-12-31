@@ -37,15 +37,15 @@
 //!
 //! # Why this is an integration test and not a module under `src/`
 //!
-//! Cargo discovers `tests/*.rs` on its own, so there is no declaration
-//! anywhere that can be deleted to switch this off, and `Cargo.toml`
-//! sets no `autotests = false`. A guard living as a file under `src/`
-//! behind a `#[cfg(test)] mod` line has no such protection: lose the
-//! one line and the file stays, compiles into nothing, and asserts
-//! nothing, with no lint to say so. That happened once already on a
-//! sibling repository's version of this fix -- a `git reset --hard`
-//! took the `mod` line, the suite went green, and seven assertions
-//! silently ceased to exist.
+//! Every `tests/*.rs` file is a module of `tests/main.rs` or an explicit
+//! `[[test]]` target in `Cargo.toml` (`autotests = false`), and the
+//! `every_test_file_is_compiled` guard refuses a file that is neither.
+//! A guard living as a file under `src/` behind a `#[cfg(test)] mod`
+//! line has no such protection: lose the one line and the file stays,
+//! compiles into nothing, and asserts nothing, with no lint to say so.
+//! That happened once already on a sibling repository's version of this
+//! fix -- a `git reset --hard` took the `mod` line, the suite went green,
+//! and seven assertions silently ceased to exist.
 //!
 //! The runtime probe in `src/lib.rs` is the deliberate exception, and
 //! is inline in `lib.rs` for the same reason: it must be part of the
@@ -4716,7 +4716,7 @@ fn every_output_budget_is_a_number_that_can_fail_a_run() {
     }
 }
 
-/// `chores.yml` and `ci.yml` carry the SAME budget and the SAME floor for
+/// `chores.yml` and `ci.yml` carry the SAME command, budget and floor for
 /// every tier they share, and the workflow runs no tier the chores file
 /// does not.
 ///
@@ -4729,13 +4729,25 @@ fn every_output_budget_is_a_number_that_can_fail_a_run() {
 ///
 /// It also refuses a tier the workflow runs and `chore test` cannot: that
 /// is the tier nobody can reproduce locally before pushing.
+///
+/// The tier commands themselves must agree too, not only their numbers:
+/// a test target renamed in the workflow and not in `chores.yml` leaves
+/// local `chore test:unit` running a target that no longer exists while
+/// CI stays green.
 #[test]
 fn the_workflow_and_the_chores_file_agree_on_every_budget_and_floor() {
     let workflow_path = ci_yml();
     let chores_path = chores_yml();
-    let workflow_commands: Vec<Vec<String>> = gating_jobs(&read_or_panic(&workflow_path))
+    // ALL jobs, not only gating ones: a job gated on a ready pull request
+    // still has to be reproducible by the matching `chore` task locally.
+    let workflow = parse_workflow(&read_or_panic(&workflow_path));
+    let workflow_commands: Vec<Vec<String>> = workflow
+        .jobs
         .iter()
-        .flat_map(job_commands)
+        .flat_map(|job| job.steps.iter())
+        .flat_map(|step| command_lines(&step.run))
+        .flat_map(|line| shell_commands(&line))
+        .map(|(words, _)| words)
         .collect();
     let chores = chores_commands(&read_or_panic(&chores_path));
 
@@ -4745,9 +4757,44 @@ fn the_workflow_and_the_chores_file_agree_on_every_budget_and_floor() {
     let floors = |commands: &[Vec<String>]| -> BTreeMap<String, u64> {
         commands.iter().filter_map(|w| floor_check(w)).collect()
     };
+    let tier_commands = |commands: &[Vec<String>]| -> BTreeMap<String, Vec<String>> {
+        commands
+            .iter()
+            .filter_map(|w| {
+                let (log, _) = tier_invocation(w)?;
+                let separator = w.iter().position(|word| word == "--")?;
+                Some((log, w[separator + 1..].to_vec()))
+            })
+            .collect()
+    };
 
     let (workflow_budgets, chores_budgets) = (budgets(&workflow_commands), budgets(&chores));
     let (workflow_floors, chores_floors) = (floors(&workflow_commands), floors(&chores));
+    let (workflow_tier_commands, chores_tier_commands) =
+        (tier_commands(&workflow_commands), tier_commands(&chores));
+
+    for (tier, command) in &workflow_tier_commands {
+        let Some(theirs) = chores_tier_commands.get(tier) else {
+            panic!(
+                "{} runs the `{tier}` tier with `{}` and {} has no command for it, \
+                 so `chore test` cannot reproduce what the gate runs.",
+                workflow_path.display(),
+                command.join(" "),
+                chores_path.display()
+            );
+        };
+        assert_eq!(
+            command,
+            theirs,
+            "the `{tier}` tier runs `{}` in {} and `{}` in {}. A test target \
+             renamed in one file and not the other leaves one of the two \
+             running a target that no longer exists.",
+            command.join(" "),
+            workflow_path.display(),
+            theirs.join(" "),
+            chores_path.display()
+        );
+    }
 
     for (tier, budget) in &workflow_budgets {
         let Some(theirs) = chores_budgets.get(tier) else {

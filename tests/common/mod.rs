@@ -1,9 +1,9 @@
 //! Shared synthetic-image builders for integration tests.
 //!
-//! Each integration test binary in `tests/` (`synthetic.rs`,
-//! `corruption.rs`, …) includes this module via `mod common;`. Builders
-//! here hand-write the on-disk VHDX byte layout per the spec — the
-//! reader/writer is never invoked when producing fixtures.
+//! `tests/main.rs` includes this module once for the suites built into
+//! that program (`synthetic`, `corruption`, `cli_read`, `cli_write`, …).
+//! Builders here hand-write the on-disk VHDX byte layout per the spec —
+//! the reader/writer is never invoked when producing fixtures.
 //!
 //! `tests/qemu_validation.rs` does NOT use these builders: it relies on
 //! qemu-img to emit real images, so it carries its own helpers.
