@@ -100,6 +100,10 @@ chore_min_version: 0.6.0
 #   which is the whole of antimatter-studios/rust-fs-core#153 and #212;
 #   rust-fs-core's family-check refuses one.
 vars:
+  # The rust-fs-core release the workflows pin: v0.8.0 carries release-cli's
+  # draft-create/publish-last flow and `crate` input (#674, #675), and matches
+  # Cargo.toml's rust-fs-core version.
+  FS_CORE_REF: v0.8.0
   TRIPLE: aarch64-apple-darwin
   # `[package].name` is rust-img-vhdx; `[lib].name` is vhdx, so cargo writes
   # libimg_vhdx.a. The header mirrors the lib name, not the package name.
