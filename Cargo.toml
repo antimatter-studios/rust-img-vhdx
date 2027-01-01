@@ -81,7 +81,7 @@ same-file = { version = "1.0.6", optional = true }
 # `[patch.crates-io]` in an uncommitted .cargo/config.toml; see AGENTS.md.
 # The C API uses fs_core::ffi, which core 0.7 makes opt-in. This crate's
 # own `ffi` feature turns it on, never this line (#197).
-rust-fs-core = { version = "0.8.0", features = ["layers"] }
+rust-fs-core = { version = "0.8.1", features = ["layers"] }
 serde = { version = "1", features = ["derive"] }
 # The command-line tool's argument parser, behind the `cli` feature (see the
 # `rust-img-vhdx` target above). No derive: the builder API keeps the tool's
@@ -94,7 +94,7 @@ crc32c = "0.6"
 # rust-fs-core again, for the tests: `test-support` keeps every test's disk
 # image in a file (`fs_core::test_support::FileVolume`), never in memory.
 # The salvage conformance set also reads its images as sources (`run_sources`).
-rust-fs-core = { version = "0.8.0", features = ["layers", "test-support"] }
+rust-fs-core = { version = "0.8.1", features = ["layers", "test-support"] }
 # YAML parser for tests/ci_profile.rs, which reads .github/workflows/ci.yml
 # and refuses if the debug run that lets the PR gate see an arithmetic
 # overflow has been removed or disabled. It PARSES the file rather than

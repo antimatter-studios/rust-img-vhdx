@@ -399,10 +399,9 @@ dependency on a sibling cannot come back unnoticed.
 
 The `../rust-fs-core` checkout is still needed, for core's scripts (the
 tiers, the floors, packaging, semver, the C ABI symbol check) and for
-the `fs_core.h` that `chore staticlib` ships. Keep it at the commit
-the workflows pin, whose crate version is the one `Cargo.lock`
-resolves; it is currently the merged rust-fs-core#653 commit, because
-no release tag carries `scripts/check-c-abi-symbols.sh` yet.
+the `fs_core.h` that `chore staticlib` ships. Keep it at the tag
+the workflows pin, which is the crate version `Cargo.lock` resolves:
+v0.8.1.
 
 To build against an unreleased core, override it on your machine only, in a
 `.cargo/config.toml` you do not commit:
