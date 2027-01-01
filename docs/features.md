@@ -37,6 +37,8 @@ States:
 | Differencing images (a parent chain) | Refused at open | 0.4.0 | | `corruption.rs` |
 | Fuzzed region, metadata, BAT and log parsers | Supported | 0.4.0 | | `fuzz_decoders.rs` |
 | Salvage of a damaged image using surviving headers, region tables, BAT entries, and validated in-memory log replay | Supported | 0.7.0 (#181) | rust-fs-core#526 | `salvage.rs`, `qemu_validation.rs` |
+| BAT and metadata region placement, alignment and overlap | Refused when inside the header section, misaligned, out of bounds, or overlapping | 0.10.0 (#215) | #213 | `corruption.rs` |
+| A log whose descriptors or zero spans exceed the replay budget | Refused | 0.10.0 (#211) | | `log_replay_bounds.rs`, `src/log.rs` |
 
 ## Writing
 
@@ -63,3 +65,4 @@ States:
 | `img.vhdx` `create` | Supported | 0.9.0 (#201) | | `tests/cli/test-create.sh`, `tests/cli/test-docs.sh` |
 | `img.vhdx` `resize` | Supported | 0.9.0 (#204) | | `tests/cli/test-resize.sh`, `qemu_validation.rs` |
 | `img.vhdx` `set` | Supported | 0.9.0 (#205) | | `tests/cli/test-set.sh` |
+| `img.vhdx read -o` safe output staging | Supported | 0.10.0 (#215) | #214 | `cli_read.rs`, `tests/cli/test-read.sh` |

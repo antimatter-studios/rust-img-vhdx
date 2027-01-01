@@ -10,6 +10,34 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.10.0] — 2027-01-01
+
+### Changed
+
+- **Breaking:** Upgraded to rust-fs-core 0.8.1. Rust callers that pass block devices or use the salvage traits must use rust-fs-core 0.8. The VHDX C API uses core's device handles through its opt-in `ffi` feature.
+
+### Fixed
+
+- **VHDX declared regions are validated at open.** BAT and metadata regions
+  must lie past the header section, be aligned to a megabyte boundary, fit
+  inside the file and not overlap each other; a crafted overlap is refused
+  before any log replay or write.
+- **`img.vhdx read -o` stages output through a private temporary file.** The
+  temporary name is unpredictable and created with `create_new` in the
+  destination directory, so a pre-existing `.partial` symlink or file is
+  neither followed nor truncated; an output path that aliases the image is
+  refused.
+
+- **VHDX log replay stays within a bounded budget.** A zero descriptor may
+  span at most one maximum-size block, and a chain's total writes and
+  growth are limited to the image's current size, one maximum-size block
+  and the bytes the chain occupies in the log (never more than two blocks
+  in all). An oversized chain is refused before the device is written or
+  extended.
+- **`img.vhdx info` and `read` do not materialise zero runs.** The
+  in-memory overlay records whole-page zero writes sparsely instead of
+  reading and storing every 4 KiB page of the range.
+
 ## [0.9.0] — 2026-12-22
 
 ### Added
@@ -644,7 +672,8 @@ pull request; a release gathers them into a section here.
 
 - `am-fs-core` dependency moves to 0.2.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/antimatter-studios/rust-img-vhdx/compare/v0.6.1...v0.7.0
